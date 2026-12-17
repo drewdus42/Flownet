@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Flownet
+GenericName=Spatial Canvas Browser
+Comment=Infinite Spatial Canvas Browser powered by Gecko
+Exec=/usr/bin/flownet %u
+Icon=flownet
+Terminal=false
+Type=Application
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=Flownet
+StartupNotify=true

@@ -1,0 +1,12 @@
+pref("general.config.filename", "flownet.cfg");
+pref("general.config.obscure_value", 0);
+pref("general.config.sandbox_enabled", false);
+pref("toolkit.startup.max_resumed_crashes", -1);
+pref("browser.download.useDownloadDir", true);
+pref("browser.download.folderList", 1);
+pref("browser.taskbar.lists.enabled", false);
+pref("browser.taskbar.lists.tasks.enabled", false);
+pref("browser.taskbar.lists.frequent.enabled", false);
+pref("browser.taskbar.lists.recent.enabled", false);
+pref("browser.startup.blankWindow", false);
+pref("browser.startup.preXulSkeletonUI", false);

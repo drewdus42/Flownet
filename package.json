@@ -1,0 +1,26 @@
+{
+  "name": "flownet-native",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:vite": "vite",
+    "build:vite": "vite build",
+    "typecheck": "tsc --noEmit",
+    "build:native": "cargo build --release --manifest-path src-native/Cargo.toml",
+    "build": "npm run build:vite && npm run build:native"
+  },
+  "dependencies": {
+    "lucide-react": "^0.487.0",
+    "peerjs": "^1.5.5",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}

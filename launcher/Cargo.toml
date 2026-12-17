@@ -1,0 +1,8 @@
+[package]
+name = "Flownet"
+version = "1.0.0"
+edition = "2021"
+
+[[bin]]
+name = "Flownet"
+path = "src/main.rs"

@@ -1,0 +1,49 @@
+FLOWNET BROWSER — CONTROLS & HOTKEYS
+=====================================
+
+MOUSE CONTROLS
+--------------
+Canvas Navigation
+  Middle-Click + Drag (canvas)      Pan around the canvas
+  Scroll Wheel (on canvas)          Smooth zoom canvas in / out
+  Double Right-Click (canvas)       Zoom out to fit all frames
+  Click / Drag Minimap              Jump or pan directly to any spot
+  Double-Click Minimap              Zoom out to fit all frames
+
+Frames & Selection
+  Left-Click + Drag (canvas)        Box-select multiple frames
+  Drag Frame Header (or Image)      Move frame (or all selected frames together)
+  Drag Frame onto Top Canvas Icon   Move frame to another canvas
+  Drag Frame Edge / Corner          Resize frame
+  Alt + Drag Edge / Corner          Resize frame while locking aspect ratio
+  Hold Right-Click + Left-Click     Zoom into frame under cursor / zoom back out full
+  Ctrl + 2-Finger Tap (Touchpad)    Zoom into frame under cursor / zoom back out full
+  Ctrl + Right-Click                Same zoom-in / zoom-out toggle
+
+Links, Pages & Images
+  Scroll Wheel (over any frame)     Scroll webpage (never zooms canvas)
+  Ctrl + Scroll (over any frame)    Normal webpage zoom in / out (shows % badge when != 100%)
+  Middle-Click a Link               Open link in a connected child frame & glide to it
+  Right-Click on a Page             Context menu (Open Link, Search Text, Back/Reload, Copy)
+  Drag Picture out of a Frame       Drop onto canvas as a connected minimal image frame
+  Drag Picture from File Explorer   Drop onto canvas as a minimal image frame
+  Close a Zoomed-In Frame           Glides back to parent frame (or zooms out full if root)
+
+Top Canvas Bar
+  Click a Canvas Circle             Switch to that canvas
+  Right-Click a Canvas Pill/Circle  Rename, recolor, change emoji, send to phone, or delete
+  Click +                           Create a new canvas
+
+
+KEYBOARD HOTKEYS (remappable in Settings -> Hotkeys)
+----------------------------------------------------
+  Ctrl + Shift + Space              Open URL / live search bar (new frame)
+  Ctrl + Shift + Z                  Zoom into hovered frame / zoom out full
+  Ctrl + F                          Toggle fullscreen focus mode on selected frame
+  Ctrl + Tab                        Open focus switcher / split-screen carousel
+  Esc                               Exit fullscreen focus mode or close popups/modals
+  Ctrl + L                          Focus the active frame's address bar
+  Ctrl + B                          Open Bookmarks
+  Ctrl + 1                          Fit all frames in view
+  Ctrl + 0                          Reset zoom to 100%
+  Ctrl + Arrow Keys                 Jump focus to nearest frame (Left/Right/Up/Down)

@@ -1,0 +1,645 @@
+export class FlownetContentChild extends JSWindowActorChild {
+  #rockerTriggered = false;
+  #lastCtrlZoomAt = 0;
+  #lastMiddleSpawnAt = 0;
+  #autofillHost = null;
+  #autofillAnchor = null;
+  #lastDetectedKey = "";
+  #lastDetectedAt = 0;
+  #touchGesture = null;
+
+  handleEvent(event) {
+    switch (event.type) {
+      case "chromelinkclick":
+        if (event.button === 1) {
+          const href = this.#findLinkHref(event);
+          if (href) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.#emitSpawnChild(href);
+          }
+        }
+        break;
+      case "auxclick":
+        this.#onAuxClick(event);
+        break;
+      case "mousedown":
+        this.#onMouseDown(event);
+        break;
+      case "mouseup":
+        break;
+      case "contextmenu":
+        this.#onContextMenu(event);
+        break;
+      case "keydown":
+        this.#onKeyDown(event);
+        break;
+      case "submit":
+        this.#onSubmit(event);
+        break;
+      case "dragstart":
+        this.#onDragStart(event);
+        break;
+      case "focusin":
+        this.#onFocusOrClickInput(event);
+        break;
+      case "click":
+        this.#onClick(event);
+        break;
+      case "input":
+        this.#onInput(event);
+        break;
+      case "touchstart":
+        this.#onTouchStart(event);
+        break;
+      case "touchmove":
+        this.#onTouchMove(event);
+        break;
+      case "touchend":
+        this.#onTouchEnd(event);
+        break;
+      case "touchcancel":
+        this.#touchGesture = null;
+        break;
+    }
+  }
+
+  receiveMessage(message) {
+    if (message.name === "Flownet:Ping") {
+      const u = this.contentWindow?.location?.href || "";
+      this.sendAsyncMessage("Flownet:Hello", { url: "ASYNC_HELLO:" + u });
+      return "PONG:" + u;
+    } else if (message.name === "Flownet:SetDarkMode") {
+      this.#applyDarkMode(message.data?.enabled, message.data?.css || "");
+    } else if (message.name === "Flownet:FillCredentials") {
+      this.#fillCredentials(message.data?.username || "", message.data?.password || "", null);
+    }
+  }
+
+  #emitSpawnChild(href) {
+    const now = Date.now();
+    if (now - this.#lastMiddleSpawnAt < 250) return;
+    this.#lastMiddleSpawnAt = now;
+    this.sendAsyncMessage("Flownet:SpawnChild", { url: href });
+  }
+
+  #findLinkHref(event) {
+    try {
+      const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+      for (const node of path) {
+        if (node && node.nodeType === 1 && node.tagName && node.tagName.toUpperCase() === "A" && node.href) {
+          if (/^(http|https):/i.test(node.href)) return node.href;
+        }
+      }
+      const el = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+      const anchor = el?.closest?.("a[href]");
+      if (anchor && anchor.href && /^(http|https):/i.test(anchor.href)) {
+        return anchor.href;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  #onAuxClick(event) {
+    if (event.button !== 1) return;
+    const href = this.#findLinkHref(event);
+    if (!href) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.#emitSpawnChild(href);
+  }
+
+  #onMouseDown(event) {
+    this.sendAsyncMessage("Flownet:DismissContextMenu", {});
+    this.sendAsyncMessage("Flownet:FrameFocused", {});
+
+    // Dismiss autofill popup if clicking outside both popup and its anchor input
+    if (this.#autofillHost) {
+      const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+      if (!path.includes(this.#autofillHost) && !path.includes(this.#autofillAnchor)) {
+        this.#removeAutofillPopup();
+      }
+    }
+
+    // Middle-click on a link: open in new branched frame immediately & block autoscroll
+    if (event.button === 1) {
+      const href = this.#findLinkHref(event);
+      if (href) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.#emitSpawnChild(href);
+        return;
+      }
+    }
+
+    if (event.button === 2) {
+      this.#rockerTriggered = false;
+      if (event.ctrlKey && !event.altKey && !event.metaKey) {
+        // Ctrl + 2-finger tap / Ctrl + Right-click -> zoom into frame or zoom out full
+        this.#rockerTriggered = true;
+        this.#lastCtrlZoomAt = Date.now();
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:DoubleRightClick", {});
+      }
+    } else if (event.button === 0 && (event.buttons & 2) !== 0) {
+      this.#rockerTriggered = true;
+      event.preventDefault();
+      event.stopPropagation();
+      try {
+        this.contentWindow?.getSelection?.()?.removeAllRanges?.();
+      } catch (_) {}
+      this.sendAsyncMessage("Flownet:DoubleRightClick", {});
+    }
+  }
+
+  #onContextMenu(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (this.#rockerTriggered) {
+      this.#rockerTriggered = false;
+      return;
+    }
+    if (event.ctrlKey && !event.altKey && !event.metaKey) {
+      const now = Date.now();
+      if (now - this.#lastCtrlZoomAt > 350) {
+        this.#lastCtrlZoomAt = now;
+        this.sendAsyncMessage("Flownet:DoubleRightClick", {});
+      }
+      return;
+    }
+    const sel = String(this.contentWindow?.getSelection?.() || "").trim();
+    const linkUrl = this.#findLinkHref(event) || "";
+    const targetEl = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+    const imgEl = targetEl?.closest?.("img[src]");
+    const imageUrl = imgEl?.src && /^(http|https|data):/i.test(imgEl.src) ? imgEl.src : "";
+    const tag = (targetEl?.tagName || "").toUpperCase();
+    const isEditable =
+      tag === "INPUT" || tag === "TEXTAREA" || Boolean(targetEl?.isContentEditable);
+    this.sendAsyncMessage("Flownet:ContextMenu", {
+      screenX: event.screenX || 0,
+      screenY: event.screenY || 0,
+      linkUrl,
+      imageUrl,
+      selectionText: sel,
+      isEditable,
+    });
+  }
+
+  #onKeyDown(event) {
+    if (event.key === "Escape" && this.#autofillHost) {
+      this.#removeAutofillPopup();
+    }
+
+    // Enter inside a password input: capture login on SPA forms
+    if (event.key === "Enter" && event.target?.tagName?.toUpperCase() === "INPUT") {
+      if ((event.target.type || "").toLowerCase() === "password" && event.target.value) {
+        this.#tryCaptureCredentials(event.target.form || this.document);
+      }
+    }
+
+    const tag = (event.target?.tagName || "").toUpperCase();
+    const isEditable =
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      event.target?.isContentEditable;
+
+    if (event.key === "F20") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "four-finger-tap" });
+      return;
+    }
+
+    if (event.ctrlKey && !event.altKey && !event.metaKey) {
+      const k = event.key.toLowerCase();
+      if (
+        k === "arrowleft" ||
+        k === "arrowright" ||
+        k === "arrowup" ||
+        k === "arrowdown"
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: `ctrl-${k}` });
+        return;
+      }
+      if (k === "f" && !event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-f" });
+        return;
+      }
+      if (event.shiftKey && (event.code === "Space" || event.key === " " || event.key === "Spacebar")) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-shift-space" });
+        return;
+      }
+      if (event.shiftKey && k === "z") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-shift-z" });
+        return;
+      }
+    }
+  }
+
+  #onTouchStart(event) {
+    const count = event.touches ? event.touches.length : 0;
+    const now = Date.now();
+    if (!this.#touchGesture || now - this.#touchGesture.startTime > 600) {
+      this.#touchGesture = {
+        startTime: now,
+        maxCount: count,
+        moved: false,
+        starts: new Map(),
+      };
+    }
+    this.#touchGesture.maxCount = Math.max(this.#touchGesture.maxCount, count);
+    for (const t of Array.from(event.touches || [])) {
+      if (!this.#touchGesture.starts.has(t.identifier)) {
+        this.#touchGesture.starts.set(t.identifier, { x: t.screenX, y: t.screenY });
+      }
+    }
+  }
+
+  #onTouchMove(event) {
+    if (!this.#touchGesture) return;
+    for (const t of Array.from(event.touches || [])) {
+      const origin = this.#touchGesture.starts.get(t.identifier);
+      if (origin && Math.hypot(t.screenX - origin.x, t.screenY - origin.y) > 32) {
+        this.#touchGesture.moved = true;
+        break;
+      }
+    }
+  }
+
+  #onTouchEnd(event) {
+    if (!this.#touchGesture) return;
+    const remaining = event.touches ? event.touches.length : 0;
+    if (remaining === 0) {
+      const g = this.#touchGesture;
+      this.#touchGesture = null;
+      if (g.maxCount === 4 && !g.moved && Date.now() - g.startTime <= 450) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:DoubleRightClick", {});
+      }
+    }
+  }
+
+  #onDragStart(event) {
+    try {
+      const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+      let img = null;
+      for (const node of path) {
+        if (node && node.nodeType === 1 && node.tagName && node.tagName.toUpperCase() === "IMG") {
+          img = node;
+          break;
+        }
+      }
+      if (!img) {
+        const el = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+        img = el?.closest?.("img[src]") || el?.querySelector?.("img[src]") || null;
+      }
+      const src = img?.currentSrc || img?.src || "";
+      if (src && /^(http|https|data|blob):/i.test(src)) {
+        this.sendAsyncMessage("Flownet:ImageDragStart", {
+          imageUrl: src,
+          alt: (img?.alt || img?.title || "").trim(),
+        });
+      }
+    } catch (_) {}
+  }
+
+  // ============================================================
+  // Email & Password Autofill + Smart Save Login Detection
+  // ============================================================
+  #isEmailOrUserInput(el) {
+    if (!el || el.tagName?.toUpperCase() !== "INPUT") return false;
+    const type = (el.type || "text").toLowerCase();
+    if (type === "email") return true;
+    if (type !== "text" && type !== "tel") return false;
+    const hint = [
+      el.autocomplete || "",
+      el.name || "",
+      el.id || "",
+      el.placeholder || "",
+      el.getAttribute?.("aria-label") || "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return /\b(email|e-mail|user|username|login|signin|account|identifier|handle)\b|email|user|login/.test(
+      hint
+    );
+  }
+
+  #isPasswordInput(el) {
+    if (!el || el.tagName?.toUpperCase() !== "INPUT") return false;
+    return (el.type || "").toLowerCase() === "password";
+  }
+
+  #isCredentialInput(el) {
+    if (!el || el.disabled || el.readOnly) return false;
+    return this.#isPasswordInput(el) || this.#isEmailOrUserInput(el);
+  }
+
+  #isVisibleInput(el) {
+    if (!el) return false;
+    try {
+      const r = el.getBoundingClientRect();
+      return r.width > 10 && r.height > 10;
+    } catch {
+      return false;
+    }
+  }
+
+  #onInput(event) {
+    try {
+      const el = event.target;
+      if (!el || el.tagName?.toUpperCase() !== "INPUT") return;
+      if (this.#isEmailOrUserInput(el) && el.value && el.value.trim().length >= 3) {
+        try {
+          this.contentWindow?.sessionStorage?.setItem(
+            "__flownet_last_user__",
+            el.value.trim()
+          );
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  #onClick(event) {
+    const target = event.target;
+    if (this.#isCredentialInput(target)) {
+      this.#onFocusOrClickInput(event);
+      return;
+    }
+    // Detect SPA login button clicks (when form submit doesn't fire)
+    try {
+      const btn = target?.closest?.('button, input[type="submit"], [role="button"]');
+      if (btn) {
+        const text = (btn.textContent || btn.value || btn.getAttribute?.("aria-label") || "").toLowerCase();
+        const isSubmitBtn =
+          (btn.type || "").toLowerCase() === "submit" ||
+          /sign\s*in|log\s*in|continue|next|submit|unlock/.test(text);
+        if (isSubmitBtn) {
+          this.#tryCaptureCredentials(btn.form || this.document);
+        }
+      }
+    } catch (_) {}
+  }
+
+  async #onFocusOrClickInput(event) {
+    try {
+      const target = event.target;
+      if (!this.#isCredentialInput(target)) return;
+      const host = this.contentWindow?.location?.hostname || "";
+      if (!host) return;
+      const creds = await this.sendQuery("Flownet:RequestCredentials", { host });
+      if (!Array.isArray(creds) || creds.length === 0) {
+        this.#removeAutofillPopup();
+        return;
+      }
+      this.#showAutofillPopup(target, creds);
+    } catch (_) {}
+  }
+
+  #removeAutofillPopup() {
+    try {
+      this.#autofillHost?.remove();
+    } catch (_) {}
+    this.#autofillHost = null;
+    this.#autofillAnchor = null;
+  }
+
+  #showAutofillPopup(anchorEl, creds) {
+    const doc = this.document;
+    if (!doc || !doc.documentElement) return;
+    this.#removeAutofillPopup();
+
+    const rect = anchorEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const hostEl = doc.createElement("div");
+    hostEl.id = "__flownet_autofill_host__";
+    const left = Math.max(8, Math.round(rect.left));
+    const top = Math.round(rect.bottom + 4);
+    const width = Math.max(240, Math.min(360, Math.round(rect.width)));
+
+    hostEl.style.cssText = `
+      position: fixed !important;
+      left: ${left}px !important;
+      top: ${top}px !important;
+      width: ${width}px !important;
+      z-index: 2147483647 !important;
+      pointer-events: auto !important;
+    `;
+
+    const shadow = hostEl.attachShadow({ mode: "closed" });
+    const style = doc.createElement("style");
+    style.textContent = `
+      .fn-af-card {
+        background: rgba(18, 20, 30, 0.98);
+        border: 1px solid rgba(129, 140, 248, 0.45);
+        border-radius: 10px;
+        padding: 5px;
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        color: #f3f4f6;
+      }
+      .fn-af-hdr {
+        font-size: 10.5px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #9ca3af;
+        padding: 4px 8px 5px;
+      }
+      .fn-af-row {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        width: 100%;
+        text-align: left;
+        border: none;
+        border-radius: 7px;
+        background: transparent;
+        color: #f3f4f6;
+        padding: 7px 9px;
+        cursor: pointer;
+      }
+      .fn-af-row:hover {
+        background: rgba(129, 140, 248, 0.22);
+      }
+      .fn-af-user {
+        font-size: 13px;
+        font-weight: 600;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .fn-af-host {
+        font-size: 11px;
+        color: #9ca3af;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    `;
+
+    const card = doc.createElement("div");
+    card.className = "fn-af-card";
+
+    const hdr = doc.createElement("div");
+    hdr.className = "fn-af-hdr";
+    hdr.textContent = "Flownet Autofill";
+    card.appendChild(hdr);
+
+    for (const c of creds) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "fn-af-row";
+
+      const u = doc.createElement("div");
+      u.className = "fn-af-user";
+      u.textContent = c.username || c.name || c.host;
+
+      const h = doc.createElement("div");
+      h.className = "fn-af-host";
+      h.textContent = `${c.host} · ••••••••`;
+
+      btn.append(u, h);
+      btn.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.#fillCredentials(c.username || "", c.password || "", anchorEl);
+        this.#removeAutofillPopup();
+      });
+      card.appendChild(btn);
+    }
+
+    shadow.append(style, card);
+    doc.documentElement.appendChild(hostEl);
+    this.#autofillHost = hostEl;
+    this.#autofillAnchor = anchorEl;
+  }
+
+  #setNativeInputValue(el, value) {
+    try {
+      const proto = this.contentWindow?.HTMLInputElement?.prototype;
+      const setter = proto
+        ? Object.getOwnPropertyDescriptor(proto, "value")?.set
+        : null;
+      if (setter) {
+        setter.call(el, value);
+      } else {
+        el.value = value;
+      }
+      el.dispatchEvent(new this.contentWindow.Event("input", { bubbles: true }));
+      el.dispatchEvent(new this.contentWindow.Event("change", { bubbles: true }));
+    } catch (_) {
+      try {
+        el.value = value;
+      } catch (__) {}
+    }
+  }
+
+  #onSubmit(event) {
+    this.#tryCaptureCredentials(event.target || this.document);
+  }
+
+  #tryCaptureCredentials(scope) {
+    try {
+      const root = scope && scope.querySelectorAll ? scope : this.document;
+      if (!root) return;
+      const pwInputs = Array.from(root.querySelectorAll('input[type="password"]'));
+      const pwInput = pwInputs.find((i) => i.value && i.value.length > 0);
+      if (!pwInput) return;
+
+      const allInputs = Array.from(root.querySelectorAll("input"));
+      let userInput =
+        allInputs.find((i) => this.#isEmailOrUserInput(i) && i.value && i.value.trim()) ||
+        allInputs.find(
+          (i) =>
+            (i.type === "text" || i.type === "email") &&
+            i !== pwInput &&
+            this.#isVisibleInput(i) &&
+            i.value &&
+            i.value.trim()
+        );
+
+      let username = (userInput?.value || "").trim();
+      if (!username) {
+        try {
+          username = (
+            this.contentWindow?.sessionStorage?.getItem("__flownet_last_user__") || ""
+          ).trim();
+        } catch (_) {}
+      }
+
+      const password = pwInput.value;
+      const url = this.contentWindow?.location?.href || "";
+      const host = this.contentWindow?.location?.hostname || "";
+      if (!password || !host) return;
+
+      const key = `${host}|${username}|${password}`;
+      const now = Date.now();
+      if (key === this.#lastDetectedKey && now - this.#lastDetectedAt < 2000) return;
+      this.#lastDetectedKey = key;
+      this.#lastDetectedAt = now;
+
+      this.sendAsyncMessage("Flownet:CredentialDetected", {
+        url,
+        host,
+        username,
+        password,
+      });
+    } catch (_) {}
+  }
+
+  #fillCredentials(username, password, anchorEl) {
+    try {
+      const root = anchorEl?.form || this.document;
+      if (!root) return;
+
+      const allInputs = Array.from(root.querySelectorAll("input")).filter((i) =>
+        this.#isVisibleInput(i)
+      );
+      const pwInput =
+        (this.#isPasswordInput(anchorEl) ? anchorEl : null) ||
+        allInputs.find((i) => this.#isPasswordInput(i));
+      const userInput =
+        (this.#isEmailOrUserInput(anchorEl) ? anchorEl : null) ||
+        allInputs.find((i) => this.#isEmailOrUserInput(i)) ||
+        allInputs.find((i) => (i.type === "text" || i.type === "email") && i !== pwInput);
+
+      if (userInput && username) {
+        this.#setNativeInputValue(userInput, username);
+      }
+      if (pwInput && password) {
+        this.#setNativeInputValue(pwInput, password);
+      }
+    } catch (_) {}
+  }
+
+  #applyDarkMode(enabled, css) {
+    try {
+      const doc = this.document;
+      if (!doc) return;
+      const existing = doc.getElementById("__flownet_dark_mode__");
+      if (!enabled) {
+        existing?.remove();
+        return;
+      }
+      const style = existing || doc.createElement("style");
+      style.id = "__flownet_dark_mode__";
+      style.textContent = css;
+      if (!existing) {
+        (doc.head || doc.documentElement).appendChild(style);
+      }
+    } catch (_) {}
+  }
+}

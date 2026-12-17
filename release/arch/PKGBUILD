@@ -1,0 +1,35 @@
+pkgname=flownet-browser
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Flownet Spatial Canvas Browser (Gecko Edition)"
+arch=('x86_64')
+url="https://github.com/flownet"
+license=('MPL-2.0')
+depends=('gtk3' 'libxt' 'mime-types' 'dbus-glib' 'nss' 'ttf-font' 'polkit' 'alsa-lib')
+optdepends=('networkmanager: Location detection via available WiFi networks')
+source=(
+  "flownet-arch-payload.tar.gz"
+  "firefox-linux64.tar.xz::https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
+)
+sha256sums=('SKIP' 'SKIP')
+options=('!strip')
+
+package() {
+  install -dm755 "$pkgdir/opt/flownet/runtime"
+  cp -a "$srcdir/firefox/." "$pkgdir/opt/flownet/runtime/"
+
+  # Install Flownet chrome UI, manifest, actors, and AutoConfig bootloader
+  cp -a "$srcdir/flownet-payload/chrome" "$pkgdir/opt/flownet/"
+  install -Dm644 "$srcdir/flownet-payload/chrome.manifest" "$pkgdir/opt/flownet/chrome.manifest"
+  install -dm755 "$pkgdir/opt/flownet/runtime/actors"
+  cp -a "$srcdir/flownet-payload/actors/." "$pkgdir/opt/flownet/runtime/actors/"
+  install -Dm644 "$srcdir/flownet-payload/autoconfig.js" "$pkgdir/opt/flownet/runtime/defaults/pref/autoconfig.js"
+  install -Dm644 "$srcdir/flownet-payload/flownet.cfg" "$pkgdir/opt/flownet/runtime/flownet.cfg"
+
+  # Launcher, icon, and desktop entry
+  install -Dm644 "$srcdir/flownet-payload/flownet.png" "$pkgdir/opt/flownet/runtime/browser/chrome/icons/default/flownet-canvas-window.png"
+  install -Dm644 "$srcdir/flownet-payload/flownet.png" "$pkgdir/opt/flownet/runtime/browser/chrome/icons/default/default128.png"
+  install -Dm755 "$srcdir/flownet-payload/flownet" "$pkgdir/usr/bin/flownet"
+  install -Dm644 "$srcdir/flownet-payload/flownet.desktop" "$pkgdir/usr/share/applications/flownet.desktop"
+  install -Dm644 "$srcdir/flownet-payload/flownet.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/flownet.png"
+}

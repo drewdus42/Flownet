@@ -1,0 +1,33 @@
+# Dependencies & build outputs
+node_modules/
+chrome/dist/
+launcher/target/
+Flownet.exe
+*.tmp.txt
+
+# User profile, saved credentials, history & cookies (NEVER commit)
+profile/
+
+# Upstream Firefox binaries (keep only Flownet's custom AutoConfig & Gecko actors)
+runtime/*
+!runtime/flownet.cfg
+!runtime/actors/
+runtime/actors/*
+!runtime/actors/*.sys.mjs
+!runtime/defaults/
+runtime/defaults/*
+!runtime/defaults/pref/
+runtime/defaults/pref/*
+!runtime/defaults/pref/autoconfig.js
+
+# Large upstream archives & packaged installers (distributed via GitHub Releases)
+arch-build/firefox-linux64.tar.xz
+arch-build/firefox.exe.orig
+release/*
+!release/arch/
+release/arch/*
+!release/arch/PKGBUILD
+
+# OS files
+.DS_Store
+Thumbs.db

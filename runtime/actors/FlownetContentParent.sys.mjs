@@ -1,0 +1,90 @@
+export class FlownetContentParent extends JSWindowActorParent {
+  receiveMessage(message) {
+    try {
+      const browser = this.browsingContext?.top?.embedderElement;
+      if (!browser) return null;
+      const id = browser.getAttribute("data-flownet-frame-id");
+      if (!id) return null;
+      const win = browser.ownerGlobal || browser.ownerDocument?.defaultView;
+      if (!win) return null;
+
+      const isPrivateFrame = browser.getAttribute("data-flownet-private") === "true";
+
+      if (message.name === "Flownet:RequestCredentials") {
+        if (isPrivateFrame) return [];
+        const host = message.data?.host || "";
+        try {
+          if (typeof win.__flownetGetCredentialsForHost === "function") {
+            return win.__flownetGetCredentialsForHost(host) || [];
+          }
+        } catch (_) {}
+        return [];
+      }
+
+      let eventName = null;
+      let payload = null;
+
+      switch (message.name) {
+        case "Flownet:Hello":
+          eventName = "flownet-actor-hello";
+          payload = { id, url: message.data?.url || "" };
+          break;
+        case "Flownet:SpawnChild":
+          eventName = "spawn-child-frame";
+          payload = { parentId: id, url: message.data?.url || "" };
+          break;
+        case "Flownet:DoubleRightClick":
+          eventName = "frame-dbl-right-click";
+          payload = { id };
+          break;
+        case "Flownet:Shortcut":
+          eventName = "frame-shortcut";
+          payload = { id, shortcut: message.data?.shortcut || "" };
+          break;
+        case "Flownet:ContextMenu":
+          eventName = "frame-context-menu";
+          payload = {
+            id,
+            screenX: message.data?.screenX || 0,
+            screenY: message.data?.screenY || 0,
+            linkUrl: message.data?.linkUrl || "",
+            imageUrl: message.data?.imageUrl || "",
+            selectionText: message.data?.selectionText || "",
+            isEditable: Boolean(message.data?.isEditable),
+          };
+          break;
+        case "Flownet:DismissContextMenu":
+          eventName = "dismiss-context-menu";
+          payload = { id };
+          break;
+        case "Flownet:FrameFocused":
+          eventName = "frame-focused";
+          payload = { id };
+          break;
+        case "Flownet:ImageDragStart":
+          eventName = "image-drag-start";
+          payload = {
+            parentId: id,
+            imageUrl: message.data?.imageUrl || "",
+            alt: message.data?.alt || "",
+          };
+          break;
+        case "Flownet:CredentialDetected":
+          if (isPrivateFrame) return null;
+          eventName = "credential-detected";
+          payload = message.data;
+          break;
+      }
+
+      if (eventName) {
+        win.dispatchEvent(
+          new win.CustomEvent("flownet-actor-event", {
+            detail: { event: eventName, payload },
+          })
+        );
+      }
+    } catch (e) {
+      dump("[FlownetContentParent] error: " + e + "\n");
+    }
+  }
+}
