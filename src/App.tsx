@@ -32,7 +32,7 @@ import { DownloadsModal } from './components/DownloadsModal';
 import { ExtensionsModal } from './components/ExtensionsModal';
 import { FaviconDock } from './components/FaviconDock';
 import { FocusCarousel } from './components/FocusCarousel';
-import { MusicWidget } from './components/MusicWidget';
+import { MusicWidget, MusicWidgetHandle } from './components/MusicWidget';
 import { OnboardingWalkthrough } from './components/OnboardingWalkthrough';
 import { PasswordsModal } from './components/PasswordsModal';
 import { ProvenanceArrows } from './components/ProvenanceArrows';
@@ -165,6 +165,7 @@ export const App: React.FC = () => {
   const [canvasSwitcherOpen, setCanvasSwitcherOpen] = useState(false);
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const walkthroughAutoShownRef = useRef(false);
+  const musicWidgetRef = useRef<MusicWidgetHandle | null>(null);
   const [isPanning, setIsPanning] = useState(false);
 
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
@@ -486,12 +487,27 @@ export const App: React.FC = () => {
             if (mergedHotkeys['toggle-frame-zoom'] === 'Ctrl+Shift+Z') {
               mergedHotkeys['toggle-frame-zoom'] = DEFAULT_HOTKEYS['toggle-frame-zoom'];
             }
+            if (!parsed.hotkeysMigratedV3) {
+              if (mergedHotkeys['nav-left'] === 'Ctrl+ArrowLeft') {
+                mergedHotkeys['nav-left'] = DEFAULT_HOTKEYS['nav-left'];
+              }
+              if (mergedHotkeys['nav-right'] === 'Ctrl+ArrowRight') {
+                mergedHotkeys['nav-right'] = DEFAULT_HOTKEYS['nav-right'];
+              }
+              if (mergedHotkeys['nav-up'] === 'Ctrl+ArrowUp') {
+                mergedHotkeys['nav-up'] = DEFAULT_HOTKEYS['nav-up'];
+              }
+              if (mergedHotkeys['nav-down'] === 'Ctrl+ArrowDown') {
+                mergedHotkeys['nav-down'] = DEFAULT_HOTKEYS['nav-down'];
+              }
+            }
             setState({
               ...base,
               ...parsed,
               background: { ...base.background, ...(parsed.background || {}) },
               hotkeys: mergedHotkeys,
               hotkeysMigratedV2: true,
+              hotkeysMigratedV3: true,
               bookmarks: parsed.bookmarks || base.bookmarks,
               bookmarkFolders:
                 parsed.bookmarkFolders && parsed.bookmarkFolders.length > 0
@@ -802,12 +818,12 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [hydrated, overlayBlocking, activeWorkspace.id, activeWorkspace.nodes.length, drainSnapshotQueue]);
 
-  // Staggered background pre-warmer: gently loads unloaded web frames 2 at a time while
-  // the camera is idle, captures a crisp 1.0x GPU snapshot, and immediately freezes them
-  // (docShellIsActive = false) in RAM so zooming into any frame wakes it instantly (~80ms)
-  // without waiting for a cold network load or blurry thumbnail.
+  // Concurrent multi-process background pre-warmer: loads unloaded web frames across
+  // an 8-worker pool without lockstep stalling, waits for real Gecko STATE_STOP document
+  // completion (never premature onLocationChange), captures a crisp 1.0x GPU snapshot,
+  // and immediately freezes each loaded frame in RAM so opening any frame is instant.
   useEffect(() => {
-    if (!hydrated || overlayBlocking) return;
+    if (!hydrated) return;
     let cancelled = false;
     const sleep = (ms: number) =>
       new Promise<void>((resolve) => {
@@ -816,11 +832,11 @@ export const App: React.FC = () => {
 
     const waitUntilCameraIdle = async () => {
       while (!cancelled && isDirectCameraActiveRef.current) {
-        await sleep(180);
+        await sleep(160);
       }
     };
 
-    const waitForLoad = (id: string, maxMs = 2400) =>
+    const waitForLoad = (id: string, maxMs = 6500) =>
       new Promise<void>((resolve) => {
         let done = false;
         const finish = () => {
@@ -834,77 +850,89 @@ export const App: React.FC = () => {
       });
 
     void (async () => {
-      await sleep(700);
+      await sleep(250);
       if (cancelled) return;
 
-      const candidateIds = activeNodesRef.current
-        .filter((n) => n.kind !== 'image' && !isGeckoBrowserMounted(n.id))
-        .map((n) => n.id);
-      if (candidateIds.length === 0) return;
+      const cam = cameraRef.current;
+      const vw = viewportRef.current?.clientWidth || window.innerWidth || 1440;
+      const vh = viewportRef.current?.clientHeight || window.innerHeight || 900;
+      const safeZoom = Math.max(0.05, cam.zoom || 1);
+      const vLeft = -cam.x / safeZoom;
+      const vTop = -cam.y / safeZoom;
+      const vRight = vLeft + vw / safeZoom;
+      const vBottom = vTop + vh / safeZoom;
 
-      const BATCH_SIZE = 3;
-      for (let i = 0; i < candidateIds.length; i += BATCH_SIZE) {
-        if (cancelled) break;
-        await waitUntilCameraIdle();
-        if (cancelled) break;
+      const candidates = activeNodesRef.current.filter(
+        (n) => n.kind !== 'image' && !isGeckoBrowserMounted(n.id)
+      );
+      if (candidates.length === 0) return;
 
-        const batch = candidateIds
-          .slice(i, i + BATCH_SIZE)
-          .filter(
-            (id) =>
-              activeNodesRef.current.some((n) => n.id === id && n.kind !== 'image') &&
-              !isGeckoBrowserMounted(id)
-          );
-        if (batch.length === 0) continue;
+      // Prioritize frames visible inside the current viewport first
+      const inViewIds: string[] = [];
+      const offViewIds: string[] = [];
+      for (const n of candidates) {
+        const visible =
+          n.x + n.width >= vLeft &&
+          n.x <= vRight &&
+          n.y + n.height >= vTop &&
+          n.y - 60 <= vBottom;
+        if (visible) inViewIds.push(n.id);
+        else offViewIds.push(n.id);
+      }
+      const queue = [...inViewIds, ...offViewIds];
 
-        for (const id of batch) {
+      const CONCURRENCY = 8;
+      const workerCount = Math.min(CONCURRENCY, queue.length);
+
+      const runWorker = async () => {
+        while (!cancelled && queue.length > 0) {
+          const id = queue.shift();
+          if (!id) break;
+          if (
+            !activeNodesRef.current.some((n) => n.id === id && n.kind !== 'image') ||
+            isGeckoBrowserMounted(id)
+          ) {
+            continue;
+          }
+
+          // Register waiter BEFORE mounting <xul:browser> so fast cached loads can't miss STATE_STOP
+          const loadPromise = waitForLoad(id, 6500);
           bgWarmActiveSetRef.current.add(id);
-        }
-        setBgBootedIds((prev) => {
-          const next = { ...prev };
-          for (const id of batch) next[id] = true;
-          return next;
-        });
-        setBgWarmingActiveIds((prev) => {
-          const next = { ...prev };
-          for (const id of batch) next[id] = true;
-          return next;
-        });
+          setBgBootedIds((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+          setBgWarmingActiveIds((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
 
-        await Promise.all(batch.map((id) => waitForLoad(id, 2400)));
-        if (cancelled) break;
-        await sleep(350);
-        if (cancelled) break;
-        await waitUntilCameraIdle();
-        if (cancelled) break;
+          await loadPromise;
+          if (cancelled) break;
 
-        const curWs = stateRef.current.workspaces.find(
-          (w) => w.id === stateRef.current.activeWorkspaceId
-        );
-        const captured = await Promise.all(
-          batch.map((id) => {
-            const node = activeNodesRef.current.find((n) => n.id === id);
-            const persist = !curWs?.isPrivate && !node?.isPrivate;
-            return captureFrameBitmapOnly(id, persist);
-          })
-        );
+          // Allow SPA hydration, webfonts, and WebRender first paint to settle
+          await sleep(450);
+          if (cancelled) break;
+          await waitUntilCameraIdle();
+          if (cancelled) break;
 
-        // Immediately freeze the loaded frames in RAM (docShellIsActive = false)
-        for (const id of batch) {
+          const curWs = stateRef.current.workspaces.find(
+            (w) => w.id === stateRef.current.activeWorkspaceId
+          );
+          const node = activeNodesRef.current.find((n) => n.id === id);
+          const persist = !curWs?.isPrivate && !node?.isPrivate;
+          const ok = await captureFrameBitmapOnly(id, persist);
+
+          // Immediately freeze the fully loaded frame in RAM (docShellIsActive = false)
           bgWarmActiveSetRef.current.delete(id);
           bgWarmWaitersRef.current.delete(id);
+          setBgWarmingActiveIds((prev) => {
+            if (!prev[id]) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+          if (ok) {
+            setSnapshotVersion((v) => v + 1);
+          }
         }
-        setBgWarmingActiveIds((prev) => {
-          const next = { ...prev };
-          for (const id of batch) delete next[id];
-          return next;
-        });
-        if (captured.some(Boolean)) {
-          setSnapshotVersion((v) => v + 1);
-        }
+      };
 
-        await sleep(160);
-      }
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     })();
 
     return () => {
@@ -915,7 +943,7 @@ export const App: React.FC = () => {
       bgWarmActiveSetRef.current.clear();
       setBgWarmingActiveIds({});
     };
-  }, [hydrated, overlayBlocking, activeWorkspace.id, activeWorkspace.nodes.length]);
+  }, [hydrated, activeWorkspace.id, activeWorkspace.nodes.length]);
 
   // Capture a fresh snapshot when leaving a previously selected/interacted frame
   useEffect(() => {
@@ -1745,11 +1773,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     return listenFrameEvents({
       onNavigated: ({ id, url }) => {
-        const bgWaiter = bgWarmWaitersRef.current.get(id);
         const isBgPrewarming = bgWarmActiveSetRef.current.has(id);
-        if (bgWaiter) {
-          bgWaiter();
-        }
         const existingNode = activeNodesRef.current.find((n) => n.id === id);
         const urlChanged = !existingNode || existingNode.url !== url;
         if (!isBgPrewarming && (urlChanged || !getFrameBitmap(id))) {
@@ -1794,6 +1818,10 @@ export const App: React.FC = () => {
             return next;
           });
         }
+      },
+      onFrameLoaded: ({ id }) => {
+        const bgWaiter = bgWarmWaitersRef.current.get(id);
+        if (bgWaiter) bgWaiter();
       },
       onTitle: ({ id, title }) => {
         setState((prev) => ({
@@ -2932,11 +2960,27 @@ export const App: React.FC = () => {
     } else if (shortcut === 'ctrl-0') {
       if (isInFocusMode) setState((prev) => ({ ...prev, globalPageZoom: 1 }));
       else updateCamera((c) => ({ ...c, zoom: 1 }));
+    } else if (shortcut === 'ctrl-space') {
+      musicWidgetRef.current?.togglePlay();
+    } else if (shortcut === 'ctrl-m') {
+      musicWidgetRef.current?.toggleMute();
+    } else if (shortcut === 'ctrl-p') {
+      musicWidgetRef.current?.toggleDrawer();
     } else if (shortcut === 'escape') {
       if (carouselOpen) setCarouselOpen(false);
       else if (canvasSwitcherOpen) setCanvasSwitcherOpen(false);
       else if (isInFocusMode) setFocusedNodeIds([]);
     } else if (shortcut.startsWith('ctrl-arrow')) {
+      const hk = stateRef.current.hotkeys;
+      const combo = `ctrl+${shortcut.slice(5)}`;
+      if (hk['music-prev']?.toLowerCase() === combo) {
+        musicWidgetRef.current?.prevTrack();
+        return;
+      }
+      if (hk['music-next']?.toLowerCase() === combo) {
+        musicWidgetRef.current?.nextTrack();
+        return;
+      }
       const current =
         activeWorkspace.nodes.find((n) => n.id === (zoomedNodeId || selectedNodeId || id)) ||
         activeWorkspace.nodes[0];
@@ -3671,6 +3715,16 @@ export const App: React.FC = () => {
       } else if (action === 'frame-forward' && !isEditable) {
         const targetId = zoomedNodeId || hoveredNodeIdRef.current || selectedNodeId;
         if (targetId) void frameAction(targetId, 'forward');
+      } else if (action === 'music-play-pause') {
+        musicWidgetRef.current?.togglePlay();
+      } else if (action === 'music-prev') {
+        musicWidgetRef.current?.prevTrack();
+      } else if (action === 'music-next') {
+        musicWidgetRef.current?.nextTrack();
+      } else if (action === 'music-mute') {
+        musicWidgetRef.current?.toggleMute();
+      } else if (action === 'music-drawer') {
+        musicWidgetRef.current?.toggleDrawer();
       } else if (action === 'toggle-focus') {
         if (isInFocusMode) {
           setFocusedNodeIds([]);
@@ -4103,6 +4157,7 @@ export const App: React.FC = () => {
                             isActive={frameIsActive}
                             isPaused={shouldPause && !isBgWarming}
                             canvasComposited={isCanvasComposited}
+                            isBgWarming={isBgWarming}
                             deferMount={shouldPause && !bgBootedIds[node.id]}
                             isHidden={hiddenByFocus}
                             isSelected={isNodeSelected}
@@ -4552,7 +4607,16 @@ export const App: React.FC = () => {
       )}
 
       {/* Persistent Bottom-Left Music Widget (YouTube Music / Spotify) */}
-      {!state.hideMusicWidget && <MusicWidget hidden={isInFocusMode} />}
+      {!state.hideMusicWidget && (
+        <MusicWidget
+          ref={musicWidgetRef}
+          hidden={isInFocusMode}
+          service={state.musicService ?? null}
+          onSelectService={(svc) =>
+            setState((prev) => ({ ...prev, musicService: svc }))
+          }
+        />
+      )}
 
       {/* First-Time Interactive Walkthrough */}
       <OnboardingWalkthrough
@@ -5149,6 +5213,7 @@ export const App: React.FC = () => {
         matchWindowAspectRatio={Boolean(state.matchWindowAspectRatio)}
         hideMinimap={Boolean(state.hideMinimap)}
         hideMusicWidget={Boolean(state.hideMusicWidget)}
+        musicService={state.musicService ?? null}
         defaultSwitcherView={state.defaultSwitcherView || 'carousel'}
         hotkeys={state.hotkeys}
         updateResult={updateResult}
@@ -5188,6 +5253,9 @@ export const App: React.FC = () => {
         }
         onToggleHideMusicWidget={(hidden) =>
           setState((prev) => ({ ...prev, hideMusicWidget: hidden }))
+        }
+        onUpdateMusicService={(svc) =>
+          setState((prev) => ({ ...prev, musicService: svc }))
         }
         onStartWalkthrough={() => {
           setSettingsOpen(false);

@@ -133,6 +133,7 @@ export function createInitialState(): FlownetState {
     customSearchUrl: '',
     hotkeys: { ...DEFAULT_HOTKEYS },
     hideMusicWidget: false,
+    musicService: null,
     onboardingCompleted: false,
   };
 }

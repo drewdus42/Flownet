@@ -2,6 +2,7 @@ export type WorkspaceThemeId = 'obsidian' | 'midnight' | 'emerald' | 'amethyst' 
 
 export type BackgroundMode = 'default' | 'image' | 'mica';
 export type MicaBackdropStyle = 'mica' | 'acrylic' | 'mica-alt';
+export type MusicServiceId = 'youtube-music' | 'spotify';
 
 export type SearchEngineId =
   | 'google'
@@ -24,6 +25,11 @@ export type RemappableAction =
   | 'reset-zoom'
   | 'frame-back'
   | 'frame-forward'
+  | 'music-play-pause'
+  | 'music-prev'
+  | 'music-next'
+  | 'music-mute'
+  | 'music-drawer'
   | 'nav-left'
   | 'nav-right'
   | 'nav-up'
@@ -174,12 +180,14 @@ export interface FlownetState {
   customSearchUrl: string;
   hotkeys: HotkeyMap;
   hotkeysMigratedV2?: boolean;
+  hotkeysMigratedV3?: boolean;
   pinnedExtensionIds?: string[];
   defaultFrameWidth?: number;
   defaultFrameHeight?: number;
   matchWindowAspectRatio?: boolean;
   hideMinimap?: boolean;
   hideMusicWidget?: boolean;
+  musicService?: MusicServiceId | null;
   onboardingCompleted?: boolean;
   defaultSwitcherView?: 'carousel' | 'grid';
   dismissedUpdateVersion?: string;

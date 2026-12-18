@@ -10,6 +10,13 @@ export class FlownetContentChild extends JSWindowActorChild {
   #isFrozen = false;
   #timeoutsSuspended = false;
   #pausedVideos = new WeakSet();
+  #musicTargetVolume = null;
+  #musicTargetMuted = null;
+  #musicVolLockInstalled = false;
+  #enforcingMusicVolume = false;
+  #musicVolGuardListener = () => {
+    this.#enforceMusicVolume(false);
+  };
   #videoFreezeListener = (ev) => {
     if (!this.#isFrozen) return;
     try {
@@ -324,14 +331,33 @@ export class FlownetContentChild extends JSWindowActorChild {
     if (event.ctrlKey && !event.altKey && !event.metaKey) {
       const k = event.key.toLowerCase();
       if (
-        k === "arrowleft" ||
-        k === "arrowright" ||
-        k === "arrowup" ||
-        k === "arrowdown"
+        !isEditable &&
+        (k === "arrowleft" ||
+          k === "arrowright" ||
+          k === "arrowup" ||
+          k === "arrowdown")
       ) {
         event.preventDefault();
         event.stopPropagation();
         this.sendAsyncMessage("Flownet:Shortcut", { shortcut: `ctrl-${k}` });
+        return;
+      }
+      if (!event.shiftKey && !isEditable && (event.code === "Space" || event.key === " " || event.key === "Spacebar")) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-space" });
+        return;
+      }
+      if (!event.shiftKey && !isEditable && k === "m") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-m" });
+        return;
+      }
+      if (!event.shiftKey && k === "p") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-p" });
         return;
       }
       if (k === "f" && !event.shiftKey) {
@@ -804,11 +830,102 @@ export class FlownetContentChild extends JSWindowActorChild {
     }
   }
 
+  #ensureMusicVolumeLock() {
+    if (this.#musicVolLockInstalled) return;
+    const win = this.contentWindow;
+    if (!win) return;
+    this.#musicVolLockInstalled = true;
+    try {
+      for (const evt of ["volumechange", "play", "playing", "loadedmetadata"]) {
+        win.addEventListener(evt, this.#musicVolGuardListener, true);
+      }
+    } catch (_) {}
+  }
+
+  #enforceMusicVolume(commit = false) {
+    if (this.#enforcingMusicVolume || this.#musicTargetVolume === null) return;
+    const win = this.contentWindow;
+    const doc = this.document;
+    if (!win || !doc) return;
+    const host = (win.location?.hostname || "").toLowerCase();
+    const vol = Math.max(0, Math.min(1, Number(this.#musicTargetVolume)));
+    const isMuted = Boolean(this.#musicTargetMuted);
+
+    this.#enforcingMusicVolume = true;
+    try {
+      const mediaEls = doc.querySelectorAll("video, audio");
+      for (const el of mediaEls) {
+        try {
+          if (Math.abs((Number(el.volume) || 0) - vol) > 0.01) {
+            el.volume = vol;
+          }
+          if (Boolean(el.muted) !== isMuted) {
+            el.muted = isMuted;
+          }
+        } catch (_) {}
+      }
+
+      if (commit && host.includes("music.youtube.com")) {
+        try {
+          const player = doc.querySelector("#movie_player");
+          const rawPlayer = player?.wrappedJSObject || player;
+          if (rawPlayer) {
+            const targetPct = Math.round(vol * 100);
+            const curVol =
+              typeof rawPlayer.getVolume === "function" ? Number(rawPlayer.getVolume()) : -1;
+            if (curVol < 0 || Math.abs(curVol - targetPct) > 1) {
+              rawPlayer.setVolume?.(targetPct);
+            }
+            if (typeof rawPlayer.isMuted === "function") {
+              if (Boolean(rawPlayer.isMuted()) !== isMuted) {
+                if (isMuted) rawPlayer.mute?.();
+                else rawPlayer.unMute?.();
+              }
+            }
+          }
+        } catch (_) {}
+      } else if (host.includes("open.spotify.com")) {
+        const muteBtn = doc.querySelector('[data-testid="volume-bar-toggle-mute-button"]');
+        if (muteBtn) {
+          const label = (muteBtn.getAttribute("aria-label") || "").toLowerCase();
+          const currentlyMuted = label.includes("unmute");
+          if (currentlyMuted !== isMuted) {
+            muteBtn.click();
+          }
+        }
+        if (commit && !isMuted) {
+          const bar =
+            doc.querySelector('[data-testid="volume-bar"] [data-testid="progress-bar"]') ||
+            doc.querySelector('[data-testid="volume-bar"]');
+          if (bar) {
+            const rect = bar.getBoundingClientRect();
+            if (rect.width > 0) {
+              const clientX = rect.left + rect.width * vol;
+              const clientY = rect.top + rect.height / 2;
+              const opts = { bubbles: true, cancelable: true, clientX, clientY, button: 0 };
+              for (const type of ["pointerdown", "mousedown", "mouseup", "pointerup", "click"]) {
+                const EvCtor = type.startsWith("pointer")
+                  ? win.PointerEvent || win.MouseEvent
+                  : win.MouseEvent;
+                bar.dispatchEvent(new EvCtor(type, opts));
+              }
+            }
+          }
+        }
+      }
+    } finally {
+      this.#enforcingMusicVolume = false;
+    }
+  }
+
   #getMusicState() {
     try {
       const win = this.contentWindow;
       const doc = this.document;
       if (!win || !doc) return null;
+      if (this.#musicTargetVolume !== null) {
+        this.#enforceMusicVolume(false);
+      }
       const host = (win.location?.hostname || "").toLowerCase();
       const ms = win.navigator?.mediaSession;
       const msTitle = (ms?.metadata?.title || "").trim();
@@ -909,6 +1026,19 @@ export class FlownetContentChild extends JSWindowActorChild {
       const host = (win.location?.hostname || "").toLowerCase();
       const command = data?.command || "";
       const ratio = Math.max(0, Math.min(1, Number(data?.ratio) || 0));
+
+      if (command === "volume") {
+        const vol = Math.max(
+          0,
+          Math.min(1, Number.isFinite(Number(data?.volume)) ? Number(data.volume) : 1)
+        );
+        const isMuted = Boolean(data?.muted);
+        this.#musicTargetVolume = vol;
+        this.#musicTargetMuted = isMuted;
+        this.#ensureMusicVolumeLock();
+        this.#enforceMusicVolume(Boolean(data?.commit));
+        return;
+      }
 
       if (host.includes("music.youtube.com")) {
         const video = doc.querySelector("video");

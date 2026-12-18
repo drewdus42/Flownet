@@ -45,6 +45,7 @@ interface CanvasFrameProps {
   isActive?: boolean;
   isPaused?: boolean;
   canvasComposited?: boolean;
+  isBgWarming?: boolean;
   deferMount?: boolean;
   hasBitmap?: boolean;
   snapshot?: string;
@@ -92,6 +93,7 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   isActive = true,
   isPaused = false,
   canvasComposited = false,
+  isBgWarming = false,
   deferMount = false,
   hasBitmap = false,
   snapshot,
@@ -447,6 +449,8 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
       } ${isHidden ? 'frame-hidden' : ''} ${
         isPaused && (hasBitmap || snapshot) ? 'paused-frame' : ''
       } ${canvasComposited ? 'canvas-composited' : ''} ${
+        isBgWarming ? 'bg-warming' : ''
+      } ${
         isAudible && !node.muted ? 'audible' : ''
       }`}
       style={frameStyle}

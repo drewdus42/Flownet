@@ -12,10 +12,15 @@ export const DEFAULT_HOTKEYS: HotkeyMap = {
   'reset-zoom': 'Ctrl+0',
   'frame-back': 'MB4',
   'frame-forward': 'MB5',
-  'nav-left': 'Ctrl+ArrowLeft',
-  'nav-right': 'Ctrl+ArrowRight',
-  'nav-up': 'Ctrl+ArrowUp',
-  'nav-down': 'Ctrl+ArrowDown',
+  'music-play-pause': 'Ctrl+Space',
+  'music-prev': 'Ctrl+ArrowLeft',
+  'music-next': 'Ctrl+ArrowRight',
+  'music-mute': 'Ctrl+M',
+  'music-drawer': 'Ctrl+P',
+  'nav-left': 'Alt+ArrowLeft',
+  'nav-right': 'Alt+ArrowRight',
+  'nav-up': 'Alt+ArrowUp',
+  'nav-down': 'Alt+ArrowDown',
 };
 
 export interface HotkeyMeta {
@@ -79,6 +84,31 @@ export const HOTKEY_METADATA: HotkeyMeta[] = [
     action: 'frame-forward',
     label: 'Frame Forward',
     description: 'Navigate forward in the active or hovered frame (mouse button or key combo)',
+  },
+  {
+    action: 'music-play-pause',
+    label: 'Music Play / Pause',
+    description: 'Toggle playback in the built-in Music Widget',
+  },
+  {
+    action: 'music-prev',
+    label: 'Music Previous Track',
+    description: 'Skip to the previous track in the Music Widget',
+  },
+  {
+    action: 'music-next',
+    label: 'Music Next Track',
+    description: 'Skip to the next track in the Music Widget',
+  },
+  {
+    action: 'music-mute',
+    label: 'Music Mute Toggle',
+    description: 'Mute or unmute the built-in Music Widget',
+  },
+  {
+    action: 'music-drawer',
+    label: 'Open / Close Music Player',
+    description: 'Toggle the YouTube Music / Spotify service drawer',
   },
   {
     action: 'nav-left',

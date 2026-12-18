@@ -17,6 +17,7 @@ import {
 import {
   CanvasBackgroundSettings,
   HotkeyMap,
+  MusicServiceId,
   RemappableAction,
   SearchEngineId,
 } from '../types';
@@ -48,6 +49,7 @@ interface SettingsModalProps {
   matchWindowAspectRatio: boolean;
   hideMinimap: boolean;
   hideMusicWidget: boolean;
+  musicService: MusicServiceId | null;
   defaultSwitcherView: 'carousel' | 'grid';
   hotkeys: HotkeyMap;
   updateResult: UpdateCheckResult | null;
@@ -62,6 +64,7 @@ interface SettingsModalProps {
   onToggleMatchWindowAspectRatio: (enabled: boolean) => void;
   onToggleHideMinimap: (hidden: boolean) => void;
   onToggleHideMusicWidget: (hidden: boolean) => void;
+  onUpdateMusicService: (service: MusicServiceId | null) => void;
   onStartWalkthrough: () => void;
   onUpdateDefaultSwitcherView: (view: 'carousel' | 'grid') => void;
   onToggleForceDarkSites: (enabled: boolean) => void;
@@ -83,6 +86,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   matchWindowAspectRatio,
   hideMinimap,
   hideMusicWidget,
+  musicService,
   defaultSwitcherView,
   hotkeys,
   updateResult,
@@ -97,6 +101,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleMatchWindowAspectRatio,
   onToggleHideMinimap,
   onToggleHideMusicWidget,
+  onUpdateMusicService,
   onStartWalkthrough,
   onUpdateDefaultSwitcherView,
   onToggleForceDarkSites,
@@ -556,6 +561,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                   <span>Disable music widget (YouTube Music / Spotify)</span>
                 </label>
+                {!hideMusicWidget && (
+                  <div style={{ marginTop: 10 }}>
+                    <span className="setting-help" style={{ display: 'block', marginBottom: 6 }}>
+                      Music Widget Service
+                    </span>
+                    <div className="segmented-control">
+                      <button
+                        type="button"
+                        className={musicService === null ? 'active' : ''}
+                        onClick={() => onUpdateMusicService(null)}
+                      >
+                        Ask
+                      </button>
+                      <button
+                        type="button"
+                        className={musicService === 'youtube-music' ? 'active' : ''}
+                        onClick={() => onUpdateMusicService('youtube-music')}
+                      >
+                        YouTube Music
+                      </button>
+                      <button
+                        type="button"
+                        className={musicService === 'spotify' ? 'active' : ''}
+                        onClick={() => onUpdateMusicService('spotify')}
+                      >
+                        Spotify
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="setting-block">

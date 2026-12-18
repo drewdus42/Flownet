@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -11,9 +11,11 @@ import {
   RotateCw,
   SkipBack,
   SkipForward,
+  Volume1,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { MusicServiceId } from '../types';
 import {
   GeckoBrowserElement,
   MusicPlaybackState,
@@ -22,9 +24,7 @@ import {
   setMusicBrowserMuted,
 } from '../utils/nativeBridge';
 
-type MusicService = 'youtube-music' | 'spotify';
-
-const SERVICE_URLS: Record<MusicService, string> = {
+const SERVICE_URLS: Record<MusicServiceId, string> = {
   'youtube-music': 'https://music.youtube.com',
   spotify: 'https://open.spotify.com',
 };
@@ -32,8 +32,9 @@ const SERVICE_URLS: Record<MusicService, string> = {
 const STORAGE_KEY = 'flownet-music-widget';
 
 interface SavedMusicPrefs {
-  service?: MusicService;
   minimized?: boolean;
+  volume?: number;
+  muted?: boolean;
 }
 
 function loadPrefs(): SavedMusicPrefs {
@@ -42,11 +43,12 @@ function loadPrefs(): SavedMusicPrefs {
     if (!raw) return {};
     const parsed = JSON.parse(raw) as SavedMusicPrefs;
     return {
-      service:
-        parsed.service === 'spotify' || parsed.service === 'youtube-music'
-          ? parsed.service
-          : 'youtube-music',
       minimized: Boolean(parsed.minimized),
+      volume:
+        typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+          ? Math.max(0, Math.min(1, parsed.volume))
+          : 0.8,
+      muted: Boolean(parsed.muted),
     };
   } catch {
     return {};
@@ -65,46 +67,88 @@ function formatClock(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-interface MusicWidgetProps {
-  hidden?: boolean;
+export interface MusicWidgetHandle {
+  togglePlay: () => void;
+  prevTrack: () => void;
+  nextTrack: () => void;
+  toggleMute: () => void;
+  toggleDrawer: () => void;
 }
 
-export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
+interface MusicWidgetProps {
+  hidden?: boolean;
+  service: MusicServiceId | null;
+  onSelectService: (service: MusicServiceId) => void;
+}
+
+export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>(({
+  hidden = false,
+  service,
+  onSelectService,
+}, ref) => {
   const initialPrefs = useRef<SavedMusicPrefs>(loadPrefs());
-  const [service, setService] = useState<MusicService>(
-    initialPrefs.current.service || 'youtube-music'
-  );
   const [minimized, setMinimized] = useState<boolean>(
     Boolean(initialPrefs.current.minimized)
   );
+  const [volume, setVolume] = useState<number>(initialPrefs.current.volume ?? 0.8);
+  const [muted, setMuted] = useState<boolean>(Boolean(initialPrefs.current.muted));
   const [booted, setBooted] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [muted, setMuted] = useState(false);
   const [playback, setPlayback] = useState<MusicPlaybackState | null>(null);
   const [scrubRatio, setScrubRatio] = useState<number | null>(null);
 
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const browserRef = useRef<GeckoBrowserElement | null>(null);
-  const serviceRef = useRef<MusicService>(service);
+  const serviceRef = useRef<MusicServiceId | null>(service);
+  const volumeRef = useRef<number>(volume);
   const mutedRef = useRef<boolean>(muted);
+  const lastAppliedMutedRef = useRef<boolean | null>(null);
+  const volThrottleTimerRef = useRef<number | null>(null);
   serviceRef.current = service;
+  volumeRef.current = volume;
   mutedRef.current = muted;
 
-  // Persist user's preferred service & collapsed state
+  const applyVolumeToBrowser = useCallback(
+    (nextVolume: number, nextMuted: boolean, commit = false) => {
+      const br = browserRef.current;
+      if (!br) return;
+      if (lastAppliedMutedRef.current !== nextMuted) {
+        setMusicBrowserMuted(br, nextMuted);
+        lastAppliedMutedRef.current = nextMuted;
+      }
+      sendMusicBrowserControl(br, 'volume', {
+        volume: nextVolume,
+        muted: nextMuted,
+        commit,
+      });
+    },
+    []
+  );
+
+  // Persist collapsed state, volume & mute
   useEffect(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ service, minimized })
+        JSON.stringify({ minimized, volume, muted })
       );
     } catch {
       // ignore storage errors
     }
-  }, [service, minimized]);
+  }, [minimized, volume, muted]);
 
-  // Mount/unmount the dedicated <xul:browser> lazily only when booted
+  // If service is reset to null in Settings ("Ask"), unload player cleanly
   useEffect(() => {
-    if (!booted) {
+    if (!service && booted) {
+      setDrawerOpen(false);
+      setBooted(false);
+      setPlayback(null);
+    }
+  }, [service, booted]);
+
+  // Mount/unmount the dedicated <xul:browser> lazily only when booted with a service
+  useEffect(() => {
+    if (!booted || !serviceRef.current) {
       if (browserRef.current) {
         try {
           browserRef.current.remove();
@@ -131,7 +175,10 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
     browser.setAttribute('src', SERVICE_URLS[serviceRef.current]);
     try {
       browser.docShellIsActive = true;
-      if (mutedRef.current) browser.mute?.();
+      if (mutedRef.current) {
+        browser.mute?.();
+        browser.browsingContext?.mediaController?.mute?.();
+      }
     } catch {
       // ignore
     }
@@ -139,8 +186,24 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
     container.innerHTML = '';
     container.appendChild(browser);
     browserRef.current = browser;
+    lastAppliedMutedRef.current = mutedRef.current;
+
+    // Re-apply volume & mute once player JS has settled
+    const t1 = window.setTimeout(() => {
+      applyVolumeToBrowser(volumeRef.current, mutedRef.current, true);
+    }, 1800);
+    const t2 = window.setTimeout(() => {
+      applyVolumeToBrowser(volumeRef.current, mutedRef.current, true);
+    }, 4500);
 
     return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      if (volThrottleTimerRef.current !== null) {
+        window.clearTimeout(volThrottleTimerRef.current);
+        volThrottleTimerRef.current = null;
+      }
+      lastAppliedMutedRef.current = null;
       try {
         browser.remove();
       } catch {
@@ -150,11 +213,11 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
         browserRef.current = null;
       }
     };
-  }, [booted]);
+  }, [booted, applyVolumeToBrowser]);
 
-  // Switch URL when service changes while booted
+  // Switch URL when service changes in Settings while booted
   useEffect(() => {
-    if (!booted || !browserRef.current) return;
+    if (!booted || !service || !browserRef.current) return;
     const targetUrl = SERVICE_URLS[service];
     const current = browserRef.current.currentURI?.spec || '';
     if (!current.startsWith(targetUrl)) {
@@ -163,17 +226,11 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
     }
   }, [service, booted]);
 
-  // Sync mute state to the live music <xul:browser>
-  useEffect(() => {
-    if (browserRef.current) {
-      setMusicBrowserMuted(browserRef.current, muted);
-    }
-  }, [muted]);
-
   // Poll MediaSession / DOM playback state from the music actor
   useEffect(() => {
-    if (!booted) return;
+    if (!booted || !service) return;
     let cancelled = false;
+    let lastHadTrack = false;
 
     const poll = async () => {
       const br = browserRef.current;
@@ -182,6 +239,10 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
       if (cancelled) return;
       if (next) {
         setPlayback(next);
+        if (next.hasTrack && !lastHadTrack) {
+          applyVolumeToBrowser(volumeRef.current, mutedRef.current, true);
+        }
+        lastHadTrack = next.hasTrack;
       }
     };
 
@@ -194,23 +255,19 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [booted, service]);
+  }, [booted, service, applyVolumeToBrowser]);
 
-  const handleSelectService = useCallback(
-    (nextService: MusicService) => {
-      const switching = nextService !== service;
-      setService(nextService);
-      if (!booted) {
-        setBooted(true);
-        setDrawerOpen(true);
-      } else if (switching || !playback?.hasTrack) {
-        setDrawerOpen(true);
-      }
+  const handleChooseInitialService = useCallback(
+    (chosen: MusicServiceId) => {
+      onSelectService(chosen);
+      setBooted(true);
+      setDrawerOpen(true);
     },
-    [service, booted, playback?.hasTrack]
+    [onSelectService]
   );
 
   const handlePlayPause = useCallback(() => {
+    if (!service) return;
     if (!booted) {
       setBooted(true);
       setDrawerOpen(true);
@@ -227,7 +284,7 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
         prev ? { ...prev, isPlaying: !prev.isPlaying } : prev
       );
     }
-  }, [booted, playback?.hasTrack]);
+  }, [service, booted, playback?.hasTrack]);
 
   const handlePrev = useCallback(() => {
     if (!booted || !browserRef.current) return;
@@ -240,19 +297,113 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
   }, [booted]);
 
   const handleToggleDrawer = useCallback(() => {
+    if (!service) return;
     if (!booted) {
       setBooted(true);
       setDrawerOpen(true);
       return;
     }
     setDrawerOpen((v) => !v);
-  }, [booted]);
+  }, [service, booted]);
 
   const handleUnload = useCallback(() => {
     setDrawerOpen(false);
     setBooted(false);
     setPlayback(null);
   }, []);
+
+  const handleToggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const nextMuted = !prev;
+      applyVolumeToBrowser(volumeRef.current, nextMuted, true);
+      return nextMuted;
+    });
+  }, [applyVolumeToBrowser]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      togglePlay: () => {
+        if (!serviceRef.current) {
+          setMinimized(false);
+          return;
+        }
+        handlePlayPause();
+      },
+      prevTrack: () => {
+        handlePrev();
+      },
+      nextTrack: () => {
+        handleNext();
+      },
+      toggleMute: () => {
+        handleToggleMute();
+      },
+      toggleDrawer: () => {
+        setMinimized(false);
+        if (!serviceRef.current) return;
+        handleToggleDrawer();
+      },
+    }),
+    [handlePlayPause, handlePrev, handleNext, handleToggleMute, handleToggleDrawer]
+  );
+
+  const handleVolumePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const trackEl = e.currentTarget;
+
+    const computeVol = (clientX: number) => {
+      const rect = trackEl.getBoundingClientRect();
+      if (rect.width <= 0) return volumeRef.current;
+      return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    };
+
+    const scheduleThrottledApply = (nextVol: number, nextMuted: boolean) => {
+      if (volThrottleTimerRef.current !== null) return;
+      volThrottleTimerRef.current = window.setTimeout(() => {
+        volThrottleTimerRef.current = null;
+        applyVolumeToBrowser(volumeRef.current, mutedRef.current, false);
+      }, 60);
+      void nextVol;
+      void nextMuted;
+    };
+
+    const initialVol = computeVol(e.clientX);
+    const initialMuted = initialVol <= 0.001;
+    volumeRef.current = initialVol;
+    mutedRef.current = initialMuted;
+    setVolume(initialVol);
+    setMuted(initialMuted);
+    applyVolumeToBrowser(initialVol, initialMuted, false);
+
+    const onMove = (ev: PointerEvent) => {
+      const nextVol = computeVol(ev.clientX);
+      const nextMuted = nextVol <= 0.001;
+      volumeRef.current = nextVol;
+      mutedRef.current = nextMuted;
+      setVolume(nextVol);
+      setMuted(nextMuted);
+      scheduleThrottledApply(nextVol, nextMuted);
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (volThrottleTimerRef.current !== null) {
+        window.clearTimeout(volThrottleTimerRef.current);
+        volThrottleTimerRef.current = null;
+      }
+      const finalVol = computeVol(ev.clientX);
+      const finalMuted = finalVol <= 0.001;
+      volumeRef.current = finalVol;
+      mutedRef.current = finalMuted;
+      setVolume(finalVol);
+      setMuted(finalMuted);
+      applyVolumeToBrowser(finalVol, finalMuted, true);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const handleProgressPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!booted || !browserRef.current || !playback || playback.duration <= 0) {
@@ -312,6 +463,7 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
     (booted
       ? 'Open drawer to sign in & play'
       : 'Click Play or Browse to launch');
+  const displayVolPct = muted ? 0 : Math.round(volume * 100);
 
   return (
     <div
@@ -320,30 +472,19 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
       onWheel={(e) => e.stopPropagation()}
     >
       {/* Keep the live drawer mounted off-screen when closed so audio never pauses */}
-      {booted && (
+      {booted && service && (
         <div
           className={`music-drawer ${drawerOpen && !hidden ? '' : 'closed'}`}
         >
           <div className="music-drawer-header">
             <div className="music-drawer-services">
-              <button
-                type="button"
-                className={`music-service-pill ${
-                  service === 'youtube-music' ? 'active ytm' : ''
+              <span
+                className={`music-service-badge ${
+                  service === 'spotify' ? 'spotify' : 'ytm'
                 }`}
-                onClick={() => handleSelectService('youtube-music')}
               >
-                YT Music
-              </button>
-              <button
-                type="button"
-                className={`music-service-pill ${
-                  service === 'spotify' ? 'active spotify' : ''
-                }`}
-                onClick={() => handleSelectService('spotify')}
-              >
-                Spotify
-              </button>
+                {serviceLabel}
+              </span>
             </div>
             <div className="music-drawer-actions">
               <button
@@ -398,8 +539,53 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
             {playback?.title ? playback.title : 'Music'}
           </span>
         </button>
+      ) : !service ? (
+        <div className="music-widget music-setup-card">
+          <div className="music-top-row">
+            <div className="music-artwork">
+              <Music2 size={18} />
+            </div>
+            <div className="music-meta">
+              <div className="music-title">Choose Music Service</div>
+              <div className="music-artist">Change anytime in Settings → General</div>
+            </div>
+            <button
+              type="button"
+              className="music-icon-btn"
+              onClick={() => setMinimized(true)}
+              title="Minimize widget"
+            >
+              <Minus size={14} />
+            </button>
+          </div>
+          <div className="music-setup-actions">
+            <button
+              type="button"
+              className="music-setup-btn ytm"
+              onClick={() => handleChooseInitialService('youtube-music')}
+            >
+              YouTube Music
+            </button>
+            <button
+              type="button"
+              className="music-setup-btn spotify"
+              onClick={() => handleChooseInitialService('spotify')}
+            >
+              Spotify
+            </button>
+          </div>
+        </div>
       ) : (
         <div className={`music-widget ${isPlaying ? 'is-playing' : ''}`}>
+          {playback?.artwork && (
+            <div
+              className={`music-artwork-bg ${isPlaying ? 'visible' : ''}`}
+              style={{
+                backgroundImage: `url("${playback.artwork.replace(/"/g, '\\"')}")`,
+              }}
+              aria-hidden="true"
+            />
+          )}
           <div className="music-top-row">
             <button
               type="button"
@@ -466,27 +652,34 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
           </div>
 
           <div className="music-bottom-row">
-            <div className="music-service-toggle">
+            <div className="music-volume-group" title={`Volume ${displayVolPct}%`}>
               <button
                 type="button"
-                className={`music-service-pill ${
-                  service === 'youtube-music' ? 'active ytm' : ''
-                }`}
-                onClick={() => handleSelectService('youtube-music')}
-                title="Switch to YouTube Music"
+                className={`music-ctrl-btn ${muted ? 'muted' : ''}`}
+                onClick={handleToggleMute}
+                title={muted ? 'Unmute' : 'Mute'}
               >
-                YTM
+                {muted || volume <= 0.001 ? (
+                  <VolumeX size={14} />
+                ) : volume < 0.5 ? (
+                  <Volume1 size={14} />
+                ) : (
+                  <Volume2 size={14} />
+                )}
               </button>
-              <button
-                type="button"
-                className={`music-service-pill ${
-                  service === 'spotify' ? 'active spotify' : ''
-                }`}
-                onClick={() => handleSelectService('spotify')}
-                title="Switch to Spotify"
+              <div
+                className="music-volume-track"
+                onPointerDown={handleVolumePointerDown}
               >
-                Spotify
-              </button>
+                <div
+                  className={`music-volume-fill ${service}`}
+                  style={{ width: `${displayVolPct}%` }}
+                />
+                <div
+                  className="music-volume-thumb"
+                  style={{ left: `${displayVolPct}%` }}
+                />
+              </div>
             </div>
 
             <div className="music-controls">
@@ -516,19 +709,10 @@ export const MusicWidget: React.FC<MusicWidgetProps> = ({ hidden = false }) => {
               >
                 <SkipForward size={14} />
               </button>
-              <button
-                type="button"
-                className={`music-ctrl-btn ${muted ? 'muted' : ''}`}
-                onClick={() => setMuted((v) => !v)}
-                disabled={!booted}
-                title={muted ? 'Unmute' : 'Mute'}
-              >
-                {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-              </button>
             </div>
           </div>
         </div>
       )}
     </div>
   );
-};
+});

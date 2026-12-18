@@ -67,6 +67,8 @@ export interface GeckoBrowserElement extends HTMLElement {
   browsingContext?: {
     mediaController?: {
       isAudible?: boolean;
+      mute?: () => void;
+      unmute?: () => void;
     };
     currentWindowGlobal?: {
       getActor?: (name: string) => {
@@ -89,7 +91,11 @@ interface GeckoGlobals {
     importESModule: (url: string) => Record<string, unknown>;
   };
   Ci?: {
-    nsIWebProgress: { NOTIFY_LOCATION: number; NOTIFY_STATE_DOCUMENT: number };
+    nsIWebProgress: {
+      NOTIFY_LOCATION: number;
+      NOTIFY_STATE_DOCUMENT: number;
+      NOTIFY_STATE_NETWORK?: number;
+    };
     nsIWebProgressListener: Record<string, number>;
   };
   windowState?: number;
@@ -1596,8 +1602,17 @@ export function registerGeckoBrowser(
           if (!wp?.isTopLevel) return;
           const isStart = (stateFlags & 0x1) !== 0;
           const isStop = (stateFlags & 0x10) !== 0;
+          const isDocOrNet = (stateFlags & (0x20000 | 0x40000)) !== 0;
           if (isStart) nativeTab.setAttribute('busy', 'true');
-          else if (isStop) nativeTab.removeAttribute('busy');
+          else if (isStop) {
+            nativeTab.removeAttribute('busy');
+            if (isDocOrNet) {
+              const spec = browser.currentURI?.spec || '';
+              if (spec && !spec.startsWith('about:blank')) {
+                emitBridgeEvent('frame-loaded', { id, url: spec });
+              }
+            }
+          }
           if (browser.contentTitle) {
             nativeTab.label = browser.contentTitle;
             emitBridgeEvent('frame-title', { id, title: browser.contentTitle });
@@ -1608,7 +1623,12 @@ export function registerGeckoBrowser(
         onSecurityChange() {},
         onContentBlockingEvent() {},
       };
-      browser.addProgressListener(listener, Ci.nsIWebProgress.NOTIFY_LOCATION);
+      browser.addProgressListener(
+        listener,
+        (Ci.nsIWebProgress.NOTIFY_LOCATION || 0) |
+          (Ci.nsIWebProgress.NOTIFY_STATE_DOCUMENT || 0) |
+          (Ci.nsIWebProgress.NOTIFY_STATE_NETWORK || 0)
+      );
       progressListeners.set(id, listener);
     }
   } catch (_) {}
@@ -1885,12 +1905,16 @@ export async function queryMusicBrowserState(
 
 export function sendMusicBrowserControl(
   browser: GeckoBrowserElement,
-  command: 'toggle' | 'next' | 'prev' | 'seek',
-  ratio?: number
+  command: 'toggle' | 'next' | 'prev' | 'seek' | 'volume',
+  payload?: number | { ratio?: number; volume?: number; muted?: boolean; commit?: boolean }
 ): void {
   try {
     const actor = browser.browsingContext?.currentWindowGlobal?.getActor?.('FlownetContent');
-    actor?.sendAsyncMessage?.('Flownet:MusicControl', { command, ratio });
+    const data =
+      typeof payload === 'number'
+        ? { command, ratio: payload }
+        : { command, ...(payload || {}) };
+    actor?.sendAsyncMessage?.('Flownet:MusicControl', data);
   } catch (_) {}
 }
 
@@ -1898,6 +1922,11 @@ export function setMusicBrowserMuted(browser: GeckoBrowserElement, muted: boolea
   try {
     if (muted) browser.mute?.();
     else browser.unmute?.();
+  } catch (_) {}
+  try {
+    const mc = browser.browsingContext?.mediaController;
+    if (muted) mc?.mute?.();
+    else mc?.unmute?.();
   } catch (_) {}
 }
 
@@ -3412,6 +3441,7 @@ export async function getWindowState(): Promise<{ maximized: boolean }> {
 
 export function listenFrameEvents(handlers: {
   onNavigated: (payload: { id: string; url: string }) => void;
+  onFrameLoaded?: (payload: { id: string; url: string }) => void;
   onTitle: (payload: { id: string; title: string }) => void;
   onSpawnChild: (payload: { parentId: string; url: string; isPrivate?: boolean }) => void;
   onOpenLinkInWorkspace?: (payload: {
@@ -3455,6 +3485,7 @@ export function listenFrameEvents(handlers: {
 }): () => void {
   const entries: Array<[string, (p: unknown) => void]> = [
     ['frame-navigated', (p) => handlers.onNavigated(p as { id: string; url: string })],
+    ['frame-loaded', (p) => handlers.onFrameLoaded?.(p as { id: string; url: string })],
     ['frame-title', (p) => handlers.onTitle(p as { id: string; title: string })],
     [
       'spawn-child-frame',
