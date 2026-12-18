@@ -10,8 +10,8 @@ ARCH_BUILD = ROOT / "arch-build"
 OUT_DIR = ROOT / "release" / "arch"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-PKG_VER = "1.0.1"
-PKG_REL = "1"
+PKG_VER = os.environ.get("FLOWNET_VERSION", "1.0.1").lstrip("v")
+PKG_REL = os.environ.get("FLOWNET_PKGREL", "1")
 FIREFOX_URL = "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
 FIREFOX_TAR = ARCH_BUILD / "firefox-linux64.tar.xz"
 PAYLOAD_TAR = OUT_DIR / "flownet-arch-payload.tar.gz"

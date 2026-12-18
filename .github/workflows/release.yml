@@ -1,0 +1,202 @@
+name: Build & Publish Releases
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build & publish (e.g. v1.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Resolve tag and version
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag=${TAG}, version=${VERSION}"
+
+  build-windows:
+    needs: resolve-version
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies, typecheck & build UI
+        shell: pwsh
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build:vite
+
+      - name: Build Rust Windows launcher (Flownet.exe)
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path launcher/Cargo.toml
+          Copy-Item -Force launcher/target/release/Flownet.exe Flownet.exe
+
+      - name: Download & assemble Firefox Windows x64 runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmpDir = Join-Path $env:RUNNER_TEMP 'ff-win64'
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+
+          # Preserve tracked Flownet runtime files before overlaying upstream Firefox
+          $backupDir = Join-Path $tmpDir 'flownet-runtime-overlay'
+          Copy-Item -Recurse -Force runtime $backupDir
+
+          $installer = Join-Path $tmpDir 'firefox-setup.exe'
+          $url = 'https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US'
+          Write-Host "Downloading Firefox Windows x64 runtime..."
+          curl.exe -fsSL -o $installer $url
+
+          $extractDir = Join-Path $tmpDir 'extracted'
+          7z x $installer "-o$extractDir" -y | Out-Null
+
+          $coreDir = Join-Path $extractDir 'core'
+          if (-not (Test-Path (Join-Path $coreDir 'firefox.exe'))) {
+            throw "firefox.exe not found inside extracted Firefox installer!"
+          }
+
+          # Populate runtime/ with upstream Firefox and re-apply Flownet's AutoConfig & actors
+          Copy-Item -Recurse -Force "$coreDir\*" runtime/
+          Copy-Item -Recurse -Force "$backupDir\*" runtime/
+
+          # Install custom window icons into Firefox's default icon search path
+          $iconsDst = 'runtime\browser\chrome\icons\default'
+          New-Item -ItemType Directory -Force -Path $iconsDst | Out-Null
+          if (Test-Path 'chrome\icons\default') {
+            Copy-Item -Force 'chrome\icons\default\*' $iconsDst
+          }
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        env:
+          FLOWNET_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+            if ($cmd) {
+              $iscc = $cmd.Source
+            } else {
+              choco install innosetup --no-progress -y
+              $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+            }
+          }
+          & $iscc "/DMyAppVersion=$env:FLOWNET_VERSION" installer\flownet.iss
+          Get-ChildItem release\windows\
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: release/windows/Flownet-Setup-${{ needs.resolve-version.outputs.version }}.exe
+          if-no-files-found: error
+
+  build-arch:
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies, typecheck & build UI
+        shell: bash
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build:vite
+
+      - name: Build Arch Linux packages
+        shell: bash
+        env:
+          FLOWNET_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          python3 arch-build/build_arch_pkg.py
+          ls -lh release/arch/
+
+      - name: Upload Arch Linux package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-release
+          path: |
+            release/arch/flownet-arch-payload.tar.gz
+            release/arch/flownet-browser-${{ needs.resolve-version.outputs.version }}-1-x86_64.pkg.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    needs: [resolve-version, build-windows, build-arch]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-assets
+          merge-multiple: true
+
+      - name: List built release assets
+        shell: bash
+        run: ls -lh dist-assets/
+
+      - name: Publish or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TAG already exists — uploading assets with --clobber..."
+            gh release upload "$TAG" dist-assets/* --repo "${{ github.repository }}" --clobber
+          else
+            echo "Creating new GitHub Release $TAG..."
+            {
+              echo "## Flownet ${TAG} — Spatial Canvas Browser (Gecko Edition)"
+              echo ""
+              echo "### Downloads"
+              echo "- **Windows (x64):** \`Flownet-Setup-${VERSION}.exe\` — Inno Setup installer"
+              echo "- **Arch Linux (x86_64):** \`flownet-browser-${VERSION}-1-x86_64.pkg.tar.gz\` — install with \`sudo pacman -U flownet-browser-${VERSION}-1-x86_64.pkg.tar.gz\`"
+              echo "- **Arch PKGBUILD payload:** \`flownet-arch-payload.tar.gz\`"
+            } > release-notes.md
+            gh release create "$TAG" dist-assets/* \
+              --repo "${{ github.repository }}" \
+              --title "Flownet $TAG" \
+              --notes-file release-notes.md \
+              --generate-notes
+          fi
