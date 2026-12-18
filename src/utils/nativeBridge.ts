@@ -1478,6 +1478,40 @@ export function showFrameHeaderContextMenu(
 }
 
 export const PRIVATE_USER_CONTEXT_ID = 999;
+// Dedicated persistent container for the built-in Music Widget so its Google / YouTube
+// or Spotify login stays completely isolated from regular canvas frames across restarts.
+export const MUSIC_USER_CONTEXT_ID = 900;
+
+export function allowMusicContainerAutoplay(): void {
+  try {
+    const w = window as unknown as {
+      Services?: {
+        io?: { newURI?: (spec: string) => unknown };
+        scriptSecurityManager?: {
+          createContentPrincipal?: (uri: unknown, attrs: { userContextId: number }) => unknown;
+        };
+        perms?: {
+          ALLOW_ACTION?: number;
+          addFromPrincipal?: (principal: unknown, type: string, permission: number) => void;
+        };
+      };
+    };
+    const io = w.Services?.io;
+    const ssm = w.Services?.scriptSecurityManager;
+    const perms = w.Services?.perms;
+    if (!io?.newURI || !ssm?.createContentPrincipal || !perms?.addFromPrincipal) return;
+    const allow = perms.ALLOW_ACTION ?? 1;
+    for (const origin of ['https://music.youtube.com', 'https://open.spotify.com']) {
+      try {
+        const uri = io.newURI(origin);
+        const principal = ssm.createContentPrincipal(uri, {
+          userContextId: MUSIC_USER_CONTEXT_ID,
+        });
+        perms.addFromPrincipal(principal, 'autoplay-media', allow);
+      } catch (_) {}
+    }
+  } catch (_) {}
+}
 
 export function clearPrivateBrowsingData(): void {
   try {
@@ -1880,6 +1914,7 @@ export function focusFrameWebview(id: string): void {
 }
 
 export interface MusicPlaybackState {
+  url?: string;
   title: string;
   artist: string;
   album: string;
@@ -1905,7 +1940,7 @@ export async function queryMusicBrowserState(
 
 export function sendMusicBrowserControl(
   browser: GeckoBrowserElement,
-  command: 'toggle' | 'next' | 'prev' | 'seek' | 'volume',
+  command: 'toggle' | 'pause' | 'next' | 'prev' | 'seek' | 'volume',
   payload?: number | { ratio?: number; volume?: number; muted?: boolean; commit?: boolean }
 ): void {
   try {
@@ -4360,6 +4395,172 @@ function initWindowsTaskbarIdentity(): void {
 }
 
 initWindowsTaskbarIdentity();
+
+// ============================================================
+// Suppress native Windows Alt+Space System Menu (Restore/Move/Size/Minimize/Maximize/Close)
+// so Alt+Space works cleanly as the Music Widget Play/Pause hotkey.
+// ============================================================
+let pinnedAltSpaceComctl: { close: () => void } | null = null;
+let pinnedAltSpaceCallback: unknown = null;
+
+function initWindowsBlockAltSpaceSystemMenu(): void {
+  try {
+    const w = window as unknown as {
+      ChromeUtils?: { importESModule: (url: string) => Record<string, unknown> };
+      Ci?: Record<string, unknown>;
+      docShell?: {
+        treeOwner?: {
+          QueryInterface?: (iid: unknown) => {
+            nativeHandle?: string;
+            getInterface?: (iid: unknown) => { nativeHandle?: string };
+          };
+        };
+      };
+    };
+    const appMod = w.ChromeUtils?.importESModule('resource://gre/modules/AppConstants.sys.mjs');
+    const appConst = appMod?.AppConstants as { platform?: string } | undefined;
+    if (appConst?.platform !== 'win' || !w.ChromeUtils || !w.Ci) return;
+
+    const ctypesMod = w.ChromeUtils.importESModule('resource://gre/modules/ctypes.sys.mjs');
+    const ctypes = ctypesMod?.ctypes as {
+      open: (name: string) => {
+        declare: (...args: unknown[]) => (...callArgs: unknown[]) => unknown;
+        close: () => void;
+      };
+      winapi_abi: unknown;
+      voidptr_t: unknown;
+      uint32_t: unknown;
+      uintptr_t: unknown;
+      intptr_t: unknown;
+      int32_t: unknown;
+      UInt64: (v: string) => unknown;
+      FunctionType: (abi: unknown, ret: unknown, args: unknown[]) => {
+        ptr: new (fn: (...args: unknown[]) => unknown) => unknown;
+      };
+    } & ((...args: unknown[]) => unknown);
+    if (!ctypes) return;
+
+    const getHwnd = (): string => {
+      try {
+        const treeOwner = w.docShell?.treeOwner;
+        let h = '';
+        try {
+          h = treeOwner?.QueryInterface?.(w.Ci?.nsIBaseWindow)?.nativeHandle || '';
+        } catch (_) {}
+        if (!h) {
+          h =
+            treeOwner
+              ?.QueryInterface?.(w.Ci?.nsIInterfaceRequestor)
+              ?.getInterface?.(w.Ci?.nsIBaseWindow)?.nativeHandle || '';
+        }
+        return h;
+      } catch (_) {
+        return '';
+      }
+    };
+
+    let installed = false;
+    const install = () => {
+      if (installed) return;
+      const hwndStr = getHwnd();
+      if (!hwndStr || hwndStr === '0' || hwndStr === '0x0') return;
+      installed = true;
+
+      try {
+        const comctl = ctypes.open('comctl32.dll');
+        const DefSubclassProc = comctl.declare(
+          'DefSubclassProc',
+          ctypes.winapi_abi,
+          ctypes.intptr_t,
+          ctypes.voidptr_t,
+          ctypes.uint32_t,
+          ctypes.uintptr_t,
+          ctypes.intptr_t
+        );
+        const SetWindowSubclass = comctl.declare(
+          'SetWindowSubclass',
+          ctypes.winapi_abi,
+          ctypes.int32_t,
+          ctypes.voidptr_t,
+          ctypes.voidptr_t,
+          ctypes.uintptr_t,
+          ctypes.uintptr_t
+        );
+        const RemoveWindowSubclass = comctl.declare(
+          'RemoveWindowSubclass',
+          ctypes.winapi_abi,
+          ctypes.int32_t,
+          ctypes.voidptr_t,
+          ctypes.voidptr_t,
+          ctypes.uintptr_t
+        );
+
+        const SubclassProcType = ctypes.FunctionType(ctypes.winapi_abi, ctypes.intptr_t, [
+          ctypes.voidptr_t,
+          ctypes.uint32_t,
+          ctypes.uintptr_t,
+          ctypes.intptr_t,
+          ctypes.uintptr_t,
+          ctypes.uintptr_t,
+        ]);
+
+        const WM_SYSCOMMAND = 0x0112;
+        const SC_KEYMENU = 0xf100;
+        const VK_SPACE = 0x20;
+        const SUBCLASS_ID = 0x464c4e54; // 'FLNT'
+
+        const toNum = (v: unknown): number => {
+          if (typeof v === 'number') return v;
+          try {
+            return Number(String(v));
+          } catch (_) {
+            return 0;
+          }
+        };
+
+        const callbackPtr = new SubclassProcType.ptr(
+          (hWnd: unknown, uMsg: unknown, wParam: unknown, lParam: unknown) => {
+            const msg = toNum(uMsg);
+            if (msg === WM_SYSCOMMAND) {
+              const cmd = toNum(wParam) & 0xfff0;
+              const ch = toNum(lParam);
+              if (cmd === SC_KEYMENU && ch === VK_SPACE) {
+                return 0;
+              }
+            }
+            return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+          }
+        );
+
+        const hwndPtr = (ctypes.voidptr_t as unknown as (v: unknown) => unknown)(
+          ctypes.UInt64(hwndStr)
+        );
+        SetWindowSubclass(hwndPtr, callbackPtr, SUBCLASS_ID, 0);
+        pinnedAltSpaceComctl = comctl;
+        pinnedAltSpaceCallback = callbackPtr;
+
+        window.addEventListener('unload', () => {
+          try {
+            RemoveWindowSubclass(hwndPtr, callbackPtr, SUBCLASS_ID);
+          } catch (_) {}
+          try {
+            comctl.close();
+          } catch (_) {}
+          pinnedAltSpaceComctl = null;
+          pinnedAltSpaceCallback = null;
+        });
+      } catch (_) {}
+    };
+
+    install();
+    window.setTimeout(install, 400);
+    window.setTimeout(install, 1200);
+    void pinnedAltSpaceComctl;
+    void pinnedAltSpaceCallback;
+  } catch (_) {}
+}
+
+initWindowsBlockAltSpaceSystemMenu();
 
 // ============================================================
 // Native Window Backdrop Material (Windows 11 Mica / Acrylic / Mica Alt + Linux/macOS transparency)

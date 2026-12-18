@@ -138,6 +138,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!recordingAction) return;
+    let tabHeld = false;
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
@@ -145,10 +146,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setRecordingAction(null);
         return;
       }
-      const combo = formatKeyboardEventToCombo(e);
+      if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        tabHeld = true;
+        return;
+      }
+      const combo = formatKeyboardEventToCombo(e, tabHeld);
       if (combo) {
         onUpdateHotkey(recordingAction, combo);
         setRecordingAction(null);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') {
+        tabHeld = false;
       }
     };
     const onMouseDown = (e: MouseEvent) => {
@@ -169,10 +179,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('mousedown', onMouseDown, true);
     window.addEventListener('auxclick', onAuxClick, true);
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('mousedown', onMouseDown, true);
       window.removeEventListener('auxclick', onAuxClick, true);
     };

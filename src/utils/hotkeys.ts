@@ -12,15 +12,17 @@ export const DEFAULT_HOTKEYS: HotkeyMap = {
   'reset-zoom': 'Ctrl+0',
   'frame-back': 'MB4',
   'frame-forward': 'MB5',
-  'music-play-pause': 'Ctrl+Space',
-  'music-prev': 'Ctrl+ArrowLeft',
-  'music-next': 'Ctrl+ArrowRight',
-  'music-mute': 'Ctrl+M',
-  'music-drawer': 'Ctrl+P',
-  'nav-left': 'Alt+ArrowLeft',
-  'nav-right': 'Alt+ArrowRight',
-  'nav-up': 'Alt+ArrowUp',
-  'nav-down': 'Alt+ArrowDown',
+  'music-play-pause': 'Tab+Space',
+  'music-prev': 'Tab+ArrowLeft',
+  'music-next': 'Tab+ArrowRight',
+  'music-vol-up': 'Tab+ArrowUp',
+  'music-vol-down': 'Tab+ArrowDown',
+  'music-mute': 'Tab+M',
+  'music-drawer': 'Tab+P',
+  'nav-left': 'Ctrl+ArrowLeft',
+  'nav-right': 'Ctrl+ArrowRight',
+  'nav-up': 'Ctrl+ArrowUp',
+  'nav-down': 'Ctrl+ArrowDown',
 };
 
 export interface HotkeyMeta {
@@ -101,6 +103,16 @@ export const HOTKEY_METADATA: HotkeyMeta[] = [
     description: 'Skip to the next track in the Music Widget',
   },
   {
+    action: 'music-vol-up',
+    label: 'Music Volume Up',
+    description: 'Increase Music Widget volume',
+  },
+  {
+    action: 'music-vol-down',
+    label: 'Music Volume Down',
+    description: 'Decrease Music Widget volume',
+  },
+  {
     action: 'music-mute',
     label: 'Music Mute Toggle',
     description: 'Mute or unmute the built-in Music Widget',
@@ -141,14 +153,17 @@ function normalizeKeyToken(key: string, code?: string): string {
   return key.charAt(0).toUpperCase() + key.slice(1);
 }
 
-export function formatKeyboardEventToCombo(e: {
-  ctrlKey: boolean;
-  metaKey: boolean;
-  altKey: boolean;
-  shiftKey: boolean;
-  key: string;
-  code?: string;
-}): string | null {
+export function formatKeyboardEventToCombo(
+  e: {
+    ctrlKey: boolean;
+    metaKey: boolean;
+    altKey: boolean;
+    shiftKey: boolean;
+    key: string;
+    code?: string;
+  },
+  tabHeld = false
+): string | null {
   const lower = (e.key || '').toLowerCase();
   if (['control', 'meta', 'alt', 'shift', 'dead', 'unidentified'].includes(lower)) {
     return null;
@@ -157,6 +172,7 @@ export function formatKeyboardEventToCombo(e: {
   if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
   if (e.altKey) parts.push('Alt');
   if (e.shiftKey) parts.push('Shift');
+  if (tabHeld && lower !== 'tab') parts.push('Tab');
   const token = normalizeKeyToken(e.key, e.code);
   if (!token) return null;
   parts.push(token);
@@ -164,7 +180,7 @@ export function formatKeyboardEventToCombo(e: {
 }
 
 export function comboHasModifier(combo: string): boolean {
-  return combo.includes('Ctrl+') || combo.includes('Alt+');
+  return combo.includes('Ctrl+') || combo.includes('Alt+') || combo.includes('Tab+');
 }
 
 function mouseButtonToken(button: number): string | null {
@@ -223,9 +239,10 @@ export function matchHotkeyEvent(
     code?: string;
   },
   hotkeys: HotkeyMap,
-  isEditableTarget: boolean
+  isEditableTarget: boolean,
+  tabHeld = false
 ): RemappableAction | null {
-  const pressed = formatKeyboardEventToCombo(e);
+  const pressed = formatKeyboardEventToCombo(e, tabHeld);
   if (!pressed) return null;
 
   const merged: HotkeyMap = { ...DEFAULT_HOTKEYS, ...(hotkeys || {}) };

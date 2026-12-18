@@ -10,6 +10,7 @@ export class FlownetContentChild extends JSWindowActorChild {
   #isFrozen = false;
   #timeoutsSuspended = false;
   #pausedVideos = new WeakSet();
+  #tabHeld = false;
   #musicTargetVolume = null;
   #musicTargetMuted = null;
   #musicVolLockInstalled = false;
@@ -53,6 +54,14 @@ export class FlownetContentChild extends JSWindowActorChild {
         break;
       case "keydown":
         this.#onKeyDown(event);
+        break;
+      case "keyup":
+        if (event.key === "Tab") {
+          this.#tabHeld = false;
+        }
+        break;
+      case "blur":
+        this.#tabHeld = false;
         break;
       case "submit":
         this.#onSubmit(event);
@@ -342,24 +351,6 @@ export class FlownetContentChild extends JSWindowActorChild {
         this.sendAsyncMessage("Flownet:Shortcut", { shortcut: `ctrl-${k}` });
         return;
       }
-      if (!event.shiftKey && !isEditable && (event.code === "Space" || event.key === " " || event.key === "Spacebar")) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-space" });
-        return;
-      }
-      if (!event.shiftKey && !isEditable && k === "m") {
-        event.preventDefault();
-        event.stopPropagation();
-        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-m" });
-        return;
-      }
-      if (!event.shiftKey && k === "p") {
-        event.preventDefault();
-        event.stopPropagation();
-        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-p" });
-        return;
-      }
       if (k === "f" && !event.shiftKey) {
         event.preventDefault();
         event.stopPropagation();
@@ -386,8 +377,49 @@ export class FlownetContentChild extends JSWindowActorChild {
       }
     }
 
+    if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !isEditable) {
+      this.#tabHeld = true;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+
+    if (this.#tabHeld && !event.ctrlKey && !event.altKey && !event.metaKey && !isEditable) {
+      const k = event.key.toLowerCase();
+      if (event.code === "Space" || event.key === " " || event.key === "Spacebar") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "tab-space" });
+        return;
+      }
+      if (k === "m") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "tab-m" });
+        return;
+      }
+      if (k === "p") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "tab-p" });
+        return;
+      }
+      if (
+        k === "arrowleft" ||
+        k === "arrowright" ||
+        k === "arrowup" ||
+        k === "arrowdown"
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: `tab-${k}` });
+        return;
+      }
+    }
+
     if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-      if (event.key.toLowerCase() === "z" && !isEditable) {
+      const k = event.key.toLowerCase();
+      if (k === "z" && !isEditable) {
         event.preventDefault();
         event.stopPropagation();
         this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "alt-z" });
@@ -1003,7 +1035,55 @@ export class FlownetContentChild extends JSWindowActorChild {
         }
       }
 
+      let resumeUrl = win.location?.href || "";
+      if (host.includes("music.youtube.com")) {
+        try {
+          const p = doc.querySelector("#movie_player");
+          const rawPlayer = p?.wrappedJSObject || p || null;
+          let videoId = "";
+          let listId = "";
+          try {
+            videoId = String(rawPlayer?.getVideoData?.()?.video_id || "").trim();
+          } catch (_) {}
+          if (!videoId) {
+            try {
+              const vUrl = String(rawPlayer?.getVideoUrl?.() || "");
+              const m = vUrl.match(/[?&]v=([^&]+)/);
+              if (m) videoId = decodeURIComponent(m[1]);
+            } catch (_) {}
+          }
+          if (!videoId) {
+            const m = String(win.location?.search || "").match(/[?&]v=([^&]+)/);
+            if (m) videoId = decodeURIComponent(m[1]);
+          }
+          try {
+            listId = String(rawPlayer?.getPlaylistId?.() || "").trim();
+          } catch (_) {}
+          if (!listId) {
+            const m = String(win.location?.search || "").match(/[?&]list=([^&]+)/);
+            if (m) listId = decodeURIComponent(m[1]);
+          }
+          if (videoId) {
+            resumeUrl =
+              "https://music.youtube.com/watch?v=" +
+              encodeURIComponent(videoId) +
+              (listId ? "&list=" + encodeURIComponent(listId) : "");
+          }
+        } catch (_) {}
+      } else if (host.includes("open.spotify.com")) {
+        try {
+          const link =
+            doc.querySelector('[data-testid="context-link"]')?.href ||
+            doc.querySelector('[data-testid="context-item-link"]')?.href ||
+            "";
+          if (link && link.startsWith("https://open.spotify.com/")) {
+            resumeUrl = link;
+          }
+        } catch (_) {}
+      }
+
       return {
+        url: resumeUrl,
         title,
         artist,
         album: msAlbum,
@@ -1042,12 +1122,65 @@ export class FlownetContentChild extends JSWindowActorChild {
 
       if (host.includes("music.youtube.com")) {
         const video = doc.querySelector("video");
-        if (command === "toggle") {
-          const btn = doc.querySelector("ytmusic-player-bar #play-pause-button");
-          if (btn) btn.click();
-          else if (video) {
-            if (video.paused) void video.play();
-            else video.pause();
+        const rawPlayer = (() => {
+          try {
+            const p = doc.querySelector("#movie_player");
+            return p?.wrappedJSObject || p || null;
+          } catch (_) {
+            return null;
+          }
+        })();
+        if (command === "pause") {
+          for (const el of doc.querySelectorAll("video, audio")) {
+            try {
+              if (!el.paused) el.pause();
+            } catch (_) {}
+          }
+          try {
+            rawPlayer?.pauseVideo?.();
+          } catch (_) {}
+        } else if (command === "toggle") {
+          const isCurrentlyPlaying = Boolean(video && !video.paused && !video.ended && video.readyState > 0);
+          if (isCurrentlyPlaying) {
+            const btn = doc.querySelector("ytmusic-player-bar #play-pause-button");
+            if (btn) btn.click();
+            try {
+              if (!video.paused) video.pause();
+            } catch (_) {}
+          } else {
+            const barBtn = doc.querySelector("ytmusic-player-bar #play-pause-button");
+            if (barBtn && !barBtn.hasAttribute("disabled")) {
+              barBtn.click();
+            }
+            // Fallback for cold startup where player-bar button needs direct playVideo() / video.play()
+            if (rawPlayer && typeof rawPlayer.playVideo === "function") {
+              try {
+                rawPlayer.playVideo();
+              } catch (_) {}
+            }
+            if (video) {
+              try {
+                if (video.paused) void video.play();
+              } catch (_) {}
+            }
+            // If still no active queue (e.g. reopened onto a playlist/album page), click primary Play button
+            win.setTimeout(() => {
+              try {
+                const v2 = doc.querySelector("video");
+                if (!v2 || v2.paused || v2.readyState === 0) {
+                  const pagePlay =
+                    doc.querySelector('ytmusic-responsive-header-renderer button[aria-label*="Play" i]') ||
+                    doc.querySelector("ytmusic-detail-header-renderer #play-button button") ||
+                    doc.querySelector("ytmusic-play-button-renderer#play-button button") ||
+                    doc.querySelector("ytmusic-play-button-renderer#play-button");
+                  if (pagePlay) {
+                    pagePlay.click();
+                  } else if (v2 && v2.paused) {
+                    void v2.play();
+                  }
+                }
+              } catch (_) {}
+            }, 180);
           }
         } else if (command === "next") {
           doc.querySelector("ytmusic-player-bar .next-button")?.click();
@@ -1059,8 +1192,22 @@ export class FlownetContentChild extends JSWindowActorChild {
           }
         }
       } else if (host.includes("open.spotify.com")) {
-        if (command === "toggle") {
-          doc.querySelector('[data-testid="control-button-playpause"]')?.click();
+        if (command === "pause") {
+          const btn = doc.querySelector('[data-testid="control-button-playpause"]');
+          const label = (btn?.getAttribute?.("aria-label") || "").toLowerCase();
+          if (btn && label.includes("pause")) btn.click();
+        } else if (command === "toggle") {
+          const barBtn = doc.querySelector('[data-testid="control-button-playpause"]');
+          const isBarDisabled =
+            !barBtn || barBtn.disabled || barBtn.getAttribute?.("aria-disabled") === "true";
+          if (!isBarDisabled) {
+            barBtn.click();
+          } else {
+            const pagePlay =
+              doc.querySelector('[data-testid="action-bar-row"] [data-testid="play-button"]') ||
+              doc.querySelector('[data-testid="play-button"]');
+            pagePlay?.click();
+          }
         } else if (command === "next") {
           doc.querySelector('[data-testid="control-button-skip-forward"]')?.click();
         } else if (command === "prev") {

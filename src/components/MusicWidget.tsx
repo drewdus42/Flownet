@@ -17,7 +17,9 @@ import {
 } from 'lucide-react';
 import { MusicServiceId } from '../types';
 import {
+  allowMusicContainerAutoplay,
   GeckoBrowserElement,
+  MUSIC_USER_CONTEXT_ID,
   MusicPlaybackState,
   queryMusicBrowserState,
   sendMusicBrowserControl,
@@ -35,6 +37,48 @@ interface SavedMusicPrefs {
   minimized?: boolean;
   volume?: number;
   muted?: boolean;
+  lastUrl?: string;
+  lastService?: MusicServiceId;
+  lastTitle?: string;
+  lastArtist?: string;
+  lastArtwork?: string;
+  lastDuration?: number;
+}
+
+function isUrlForService(url: string | undefined, service: MusicServiceId | null): boolean {
+  if (!url || !service) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return service === 'spotify'
+      ? host.includes('open.spotify.com')
+      : host.includes('music.youtube.com');
+  } catch {
+    return false;
+  }
+}
+
+function isResumableMediaUrl(url: string | undefined, service: MusicServiceId | null): boolean {
+  if (!isUrlForService(url, service) || !url) return false;
+  try {
+    const u = new URL(url);
+    const path = u.pathname.toLowerCase();
+    if (service === 'youtube-music') {
+      return (
+        (path === '/watch' && u.searchParams.has('v')) ||
+        path.startsWith('/playlist') ||
+        path.startsWith('/browse/')
+      );
+    }
+    return (
+      path.startsWith('/track/') ||
+      path.startsWith('/playlist/') ||
+      path.startsWith('/album/') ||
+      path.startsWith('/episode/') ||
+      path.startsWith('/show/')
+    );
+  } catch {
+    return false;
+  }
 }
 
 function loadPrefs(): SavedMusicPrefs {
@@ -49,9 +93,29 @@ function loadPrefs(): SavedMusicPrefs {
           ? Math.max(0, Math.min(1, parsed.volume))
           : 0.8,
       muted: Boolean(parsed.muted),
+      lastUrl: typeof parsed.lastUrl === 'string' ? parsed.lastUrl : undefined,
+      lastService:
+        parsed.lastService === 'spotify' || parsed.lastService === 'youtube-music'
+          ? parsed.lastService
+          : undefined,
+      lastTitle: typeof parsed.lastTitle === 'string' ? parsed.lastTitle : undefined,
+      lastArtist: typeof parsed.lastArtist === 'string' ? parsed.lastArtist : undefined,
+      lastArtwork: typeof parsed.lastArtwork === 'string' ? parsed.lastArtwork : undefined,
+      lastDuration:
+        typeof parsed.lastDuration === 'number' && Number.isFinite(parsed.lastDuration)
+          ? parsed.lastDuration
+          : undefined,
     };
   } catch {
     return {};
+  }
+}
+
+function savePrefs(prefs: SavedMusicPrefs): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -71,6 +135,7 @@ export interface MusicWidgetHandle {
   togglePlay: () => void;
   prevTrack: () => void;
   nextTrack: () => void;
+  adjustVolume: (delta: number) => void;
   toggleMute: () => void;
   toggleDrawer: () => void;
 }
@@ -87,14 +152,34 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
   onSelectService,
 }, ref) => {
   const initialPrefs = useRef<SavedMusicPrefs>(loadPrefs());
+  const canResumeInitial =
+    Boolean(service) &&
+    initialPrefs.current.lastService === service &&
+    isUrlForService(initialPrefs.current.lastUrl, service);
+
   const [minimized, setMinimized] = useState<boolean>(
     Boolean(initialPrefs.current.minimized)
   );
   const [volume, setVolume] = useState<number>(initialPrefs.current.volume ?? 0.8);
   const [muted, setMuted] = useState<boolean>(Boolean(initialPrefs.current.muted));
-  const [booted, setBooted] = useState(false);
+  const [booted, setBooted] = useState<boolean>(canResumeInitial);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [playback, setPlayback] = useState<MusicPlaybackState | null>(null);
+  const [playback, setPlayback] = useState<MusicPlaybackState | null>(() => {
+    if (canResumeInitial && initialPrefs.current.lastTitle) {
+      return {
+        url: initialPrefs.current.lastUrl,
+        title: initialPrefs.current.lastTitle,
+        artist: initialPrefs.current.lastArtist || '',
+        album: '',
+        artwork: initialPrefs.current.lastArtwork || '',
+        isPlaying: false,
+        currentTime: 0,
+        duration: initialPrefs.current.lastDuration || 0,
+        hasTrack: true,
+      };
+    }
+    return null;
+  });
   const [scrubRatio, setScrubRatio] = useState<number | null>(null);
 
   const surfaceRef = useRef<HTMLDivElement | null>(null);
@@ -104,6 +189,14 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
   const mutedRef = useRef<boolean>(muted);
   const lastAppliedMutedRef = useRef<boolean | null>(null);
   const volThrottleTimerRef = useRef<number | null>(null);
+  const initialBootUrlRef = useRef<string | null>(
+    canResumeInitial ? initialPrefs.current.lastUrl || null : null
+  );
+  const autoPausePendingRef = useRef<boolean>(canResumeInitial);
+  const autoPauseStartedAtRef = useRef<number>(canResumeInitial ? Date.now() : 0);
+  const lastSessionRef = useRef<SavedMusicPrefs>(initialPrefs.current);
+  const didTryAutoResumeRef = useRef<boolean>(canResumeInitial);
+
   serviceRef.current = service;
   volumeRef.current = volume;
   mutedRef.current = muted;
@@ -112,30 +205,65 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
     (nextVolume: number, nextMuted: boolean, commit = false) => {
       const br = browserRef.current;
       if (!br) return;
-      if (lastAppliedMutedRef.current !== nextMuted) {
-        setMusicBrowserMuted(br, nextMuted);
-        lastAppliedMutedRef.current = nextMuted;
+      const effectiveMuted = nextMuted || autoPausePendingRef.current;
+      if (lastAppliedMutedRef.current !== effectiveMuted) {
+        setMusicBrowserMuted(br, effectiveMuted);
+        lastAppliedMutedRef.current = effectiveMuted;
       }
       sendMusicBrowserControl(br, 'volume', {
         volume: nextVolume,
-        muted: nextMuted,
+        muted: effectiveMuted,
         commit,
       });
     },
     []
   );
 
-  // Persist collapsed state, volume & mute
+  const clearAutoPause = useCallback(() => {
+    if (!autoPausePendingRef.current) return;
+    autoPausePendingRef.current = false;
+    lastAppliedMutedRef.current = null;
+    applyVolumeToBrowser(volumeRef.current, mutedRef.current, true);
+  }, [applyVolumeToBrowser]);
+
+  // Persist collapsed state, volume, mute & last session
   useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ minimized, volume, muted })
-      );
-    } catch {
-      // ignore storage errors
-    }
+    lastSessionRef.current = {
+      ...lastSessionRef.current,
+      minimized,
+      volume,
+      muted,
+    };
+    savePrefs(lastSessionRef.current);
   }, [minimized, volume, muted]);
+
+  // Handle hydration case where service loads async after initial mount
+  useEffect(() => {
+    if (didTryAutoResumeRef.current || !service) return;
+    if (
+      lastSessionRef.current.lastService === service &&
+      isUrlForService(lastSessionRef.current.lastUrl, service)
+    ) {
+      didTryAutoResumeRef.current = true;
+      initialBootUrlRef.current = lastSessionRef.current.lastUrl || null;
+      autoPausePendingRef.current = true;
+      autoPauseStartedAtRef.current = Date.now();
+      if (lastSessionRef.current.lastTitle) {
+        setPlayback({
+          url: lastSessionRef.current.lastUrl,
+          title: lastSessionRef.current.lastTitle,
+          artist: lastSessionRef.current.lastArtist || '',
+          album: '',
+          artwork: lastSessionRef.current.lastArtwork || '',
+          isPlaying: false,
+          currentTime: 0,
+          duration: lastSessionRef.current.lastDuration || 0,
+          hasTrack: true,
+        });
+      }
+      setBooted(true);
+    }
+  }, [service]);
 
   // If service is reset to null in Settings ("Ask"), unload player cleanly
   useEffect(() => {
@@ -143,6 +271,7 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
       setDrawerOpen(false);
       setBooted(false);
       setPlayback(null);
+      autoPausePendingRef.current = false;
     }
   }, [service, booted]);
 
@@ -157,12 +286,19 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
         }
         browserRef.current = null;
       }
-      setPlayback(null);
       return;
     }
 
     const container = surfaceRef.current;
     if (!container) return;
+
+    const bootUrl =
+      (initialBootUrlRef.current && isUrlForService(initialBootUrlRef.current, serviceRef.current)
+        ? initialBootUrlRef.current
+        : null) || SERVICE_URLS[serviceRef.current];
+    initialBootUrlRef.current = null;
+
+    allowMusicContainerAutoplay();
 
     const XUL_NS = 'http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul';
     const browser = document.createElementNS(XUL_NS, 'browser') as unknown as GeckoBrowserElement;
@@ -172,10 +308,13 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
     browser.setAttribute('maychangeremoteness', 'true');
     browser.setAttribute('allowfullscreen', 'false');
     browser.setAttribute('disablehistory', 'false');
-    browser.setAttribute('src', SERVICE_URLS[serviceRef.current]);
+    // Dedicated persistent container isolated from regular canvas frames (separate Google/YouTube account)
+    browser.setAttribute('usercontextid', String(MUSIC_USER_CONTEXT_ID));
+    browser.setAttribute('src', bootUrl);
+    const startMuted = mutedRef.current || autoPausePendingRef.current;
     try {
       browser.docShellIsActive = true;
-      if (mutedRef.current) {
+      if (startMuted) {
         browser.mute?.();
         browser.browsingContext?.mediaController?.mute?.();
       }
@@ -186,7 +325,7 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
     container.innerHTML = '';
     container.appendChild(browser);
     browserRef.current = browser;
-    lastAppliedMutedRef.current = mutedRef.current;
+    lastAppliedMutedRef.current = startMuted;
 
     // Re-apply volume & mute once player JS has settled
     const t1 = window.setTimeout(() => {
@@ -218,12 +357,13 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
   // Switch URL when service changes in Settings while booted
   useEffect(() => {
     if (!booted || !service || !browserRef.current) return;
-    const targetUrl = SERVICE_URLS[service];
     const current = browserRef.current.currentURI?.spec || '';
-    if (!current.startsWith(targetUrl)) {
-      browserRef.current.setAttribute('src', targetUrl);
-      setPlayback(null);
+    if (!current || current === 'about:blank' || isUrlForService(current, service)) {
+      return;
     }
+    autoPausePendingRef.current = false;
+    browserRef.current.setAttribute('src', SERVICE_URLS[service]);
+    setPlayback(null);
   }, [service, booted]);
 
   // Poll MediaSession / DOM playback state from the music actor
@@ -238,7 +378,55 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
       const next = await queryMusicBrowserState(br);
       if (cancelled) return;
       if (next) {
-        setPlayback(next);
+        // Keep auto-resumed track strictly paused until user clicks Play
+        if (autoPausePendingRef.current) {
+          const elapsed = Date.now() - autoPauseStartedAtRef.current;
+          if (next.isPlaying) {
+            sendMusicBrowserControl(br, 'pause');
+            next.isPlaying = false;
+          } else if (next.hasTrack && elapsed > 2800) {
+            clearAutoPause();
+          } else if (elapsed > 8500) {
+            clearAutoPause();
+          }
+        }
+
+        // Preserve saved metadata while the cold page is still loading
+        setPlayback((prev) => {
+          if (!next.hasTrack && prev?.hasTrack && !next.title) {
+            return prev;
+          }
+          return next;
+        });
+
+        // Persist last song / playlist for reopening on next app launch (never overwrite a real track URL with bare homepage)
+        if (next.hasTrack && next.url && isUrlForService(next.url, service)) {
+          const prevSaved = lastSessionRef.current;
+          const nextResumableUrl = isResumableMediaUrl(next.url, service)
+            ? next.url
+            : isResumableMediaUrl(prevSaved.lastUrl, service)
+            ? prevSaved.lastUrl
+            : next.url;
+          const changed =
+            prevSaved.lastUrl !== nextResumableUrl ||
+            prevSaved.lastTitle !== next.title ||
+            prevSaved.lastArtist !== next.artist ||
+            prevSaved.lastArtwork !== next.artwork ||
+            prevSaved.lastService !== service;
+          if (changed) {
+            lastSessionRef.current = {
+              ...prevSaved,
+              lastService: service,
+              lastUrl: nextResumableUrl,
+              lastTitle: next.title || prevSaved.lastTitle,
+              lastArtist: next.artist || '',
+              lastArtwork: next.artwork || prevSaved.lastArtwork,
+              lastDuration: next.duration > 0 ? next.duration : prevSaved.lastDuration,
+            };
+            savePrefs(lastSessionRef.current);
+          }
+        }
+
         if (next.hasTrack && !lastHadTrack) {
           applyVolumeToBrowser(volumeRef.current, mutedRef.current, true);
         }
@@ -255,10 +443,11 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [booted, service, applyVolumeToBrowser]);
+  }, [booted, service, applyVolumeToBrowser, clearAutoPause]);
 
   const handleChooseInitialService = useCallback(
     (chosen: MusicServiceId) => {
+      autoPausePendingRef.current = false;
       onSelectService(chosen);
       setBooted(true);
       setDrawerOpen(true);
@@ -269,36 +458,45 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
   const handlePlayPause = useCallback(() => {
     if (!service) return;
     if (!booted) {
+      autoPausePendingRef.current = false;
       setBooted(true);
       setDrawerOpen(true);
       return;
     }
-    if (!playback?.hasTrack) {
+    clearAutoPause();
+    const br = browserRef.current;
+    if (!br) {
       setDrawerOpen(true);
       return;
     }
-    const br = browserRef.current;
-    if (br) {
-      sendMusicBrowserControl(br, 'toggle');
-      setPlayback((prev) =>
-        prev ? { ...prev, isPlaying: !prev.isPlaying } : prev
-      );
+    try {
+      br.docShellIsActive = true;
+    } catch {
+      // ignore
     }
-  }, [service, booted, playback?.hasTrack]);
+    allowMusicContainerAutoplay();
+    sendMusicBrowserControl(br, 'toggle');
+    setPlayback((prev) =>
+      prev ? { ...prev, isPlaying: !prev.isPlaying } : prev
+    );
+  }, [service, booted, clearAutoPause]);
 
   const handlePrev = useCallback(() => {
     if (!booted || !browserRef.current) return;
+    clearAutoPause();
     sendMusicBrowserControl(browserRef.current, 'prev');
-  }, [booted]);
+  }, [booted, clearAutoPause]);
 
   const handleNext = useCallback(() => {
     if (!booted || !browserRef.current) return;
+    clearAutoPause();
     sendMusicBrowserControl(browserRef.current, 'next');
-  }, [booted]);
+  }, [booted, clearAutoPause]);
 
   const handleToggleDrawer = useCallback(() => {
     if (!service) return;
     if (!booted) {
+      autoPausePendingRef.current = false;
       setBooted(true);
       setDrawerOpen(true);
       return;
@@ -307,6 +505,7 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
   }, [service, booted]);
 
   const handleUnload = useCallback(() => {
+    autoPausePendingRef.current = false;
     setDrawerOpen(false);
     setBooted(false);
     setPlayback(null);
@@ -315,10 +514,25 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
       const nextMuted = !prev;
+      mutedRef.current = nextMuted;
       applyVolumeToBrowser(volumeRef.current, nextMuted, true);
       return nextMuted;
     });
   }, [applyVolumeToBrowser]);
+
+  const handleAdjustVolume = useCallback(
+    (delta: number) => {
+      const baseVol = mutedRef.current && delta > 0 ? 0 : volumeRef.current;
+      const nextVol = Math.max(0, Math.min(1, Math.round((baseVol + delta) * 100) / 100));
+      const nextMuted = nextVol <= 0.001;
+      volumeRef.current = nextVol;
+      mutedRef.current = nextMuted;
+      setVolume(nextVol);
+      setMuted(nextMuted);
+      applyVolumeToBrowser(nextVol, nextMuted, true);
+    },
+    [applyVolumeToBrowser]
+  );
 
   useImperativeHandle(
     ref,
@@ -336,6 +550,9 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
       nextTrack: () => {
         handleNext();
       },
+      adjustVolume: (delta: number) => {
+        handleAdjustVolume(delta);
+      },
       toggleMute: () => {
         handleToggleMute();
       },
@@ -345,7 +562,7 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
         handleToggleDrawer();
       },
     }),
-    [handlePlayPause, handlePrev, handleNext, handleToggleMute, handleToggleDrawer]
+    [handlePlayPause, handlePrev, handleNext, handleAdjustVolume, handleToggleMute, handleToggleDrawer]
   );
 
   const handleVolumePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -358,14 +575,12 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
       return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     };
 
-    const scheduleThrottledApply = (nextVol: number, nextMuted: boolean) => {
+    const scheduleThrottledApply = () => {
       if (volThrottleTimerRef.current !== null) return;
       volThrottleTimerRef.current = window.setTimeout(() => {
         volThrottleTimerRef.current = null;
         applyVolumeToBrowser(volumeRef.current, mutedRef.current, false);
       }, 60);
-      void nextVol;
-      void nextMuted;
     };
 
     const initialVol = computeVol(e.clientX);
@@ -383,7 +598,7 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
       mutedRef.current = nextMuted;
       setVolume(nextVol);
       setMuted(nextMuted);
-      scheduleThrottledApply(nextVol, nextMuted);
+      scheduleThrottledApply();
     };
     const onUp = (ev: PointerEvent) => {
       if (volThrottleTimerRef.current !== null) {
@@ -464,6 +679,7 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
       ? 'Open drawer to sign in & play'
       : 'Click Play or Browse to launch');
   const displayVolPct = muted ? 0 : Math.round(volume * 100);
+  const displayArtwork = playback?.artwork || '';
 
   return (
     <div
@@ -475,6 +691,7 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
       {booted && service && (
         <div
           className={`music-drawer ${drawerOpen && !hidden ? '' : 'closed'}`}
+          onPointerDown={() => clearAutoPause()}
         >
           <div className="music-drawer-header">
             <div className="music-drawer-services">
@@ -577,11 +794,12 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
         </div>
       ) : (
         <div className={`music-widget ${isPlaying ? 'is-playing' : ''}`}>
-          {playback?.artwork && (
+          {/* Keep blurred album art visible even when paused */}
+          {displayArtwork && (
             <div
-              className={`music-artwork-bg ${isPlaying ? 'visible' : ''}`}
+              className="music-artwork-bg visible"
               style={{
-                backgroundImage: `url("${playback.artwork.replace(/"/g, '\\"')}")`,
+                backgroundImage: `url("${displayArtwork.replace(/"/g, '\\"')}")`,
               }}
               aria-hidden="true"
             />
@@ -593,8 +811,8 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
               onClick={handleToggleDrawer}
               title={drawerOpen ? 'Hide player drawer' : `Open ${serviceLabel}`}
             >
-              {playback?.artwork ? (
-                <img src={playback.artwork} alt="" draggable={false} />
+              {displayArtwork ? (
+                <img src={displayArtwork} alt="" draggable={false} />
               ) : (
                 <Music2 size={20} />
               )}

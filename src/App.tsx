@@ -165,6 +165,7 @@ export const App: React.FC = () => {
   const [canvasSwitcherOpen, setCanvasSwitcherOpen] = useState(false);
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const walkthroughAutoShownRef = useRef(false);
+  const tabHeldRef = useRef(false);
   const musicWidgetRef = useRef<MusicWidgetHandle | null>(null);
   const [isPanning, setIsPanning] = useState(false);
 
@@ -487,18 +488,49 @@ export const App: React.FC = () => {
             if (mergedHotkeys['toggle-frame-zoom'] === 'Ctrl+Shift+Z') {
               mergedHotkeys['toggle-frame-zoom'] = DEFAULT_HOTKEYS['toggle-frame-zoom'];
             }
-            if (!parsed.hotkeysMigratedV3) {
-              if (mergedHotkeys['nav-left'] === 'Ctrl+ArrowLeft') {
+            if (!parsed.hotkeysMigratedV4) {
+              if (mergedHotkeys['nav-left'] === 'Alt+ArrowLeft') {
                 mergedHotkeys['nav-left'] = DEFAULT_HOTKEYS['nav-left'];
               }
-              if (mergedHotkeys['nav-right'] === 'Ctrl+ArrowRight') {
+              if (mergedHotkeys['nav-right'] === 'Alt+ArrowRight') {
                 mergedHotkeys['nav-right'] = DEFAULT_HOTKEYS['nav-right'];
               }
-              if (mergedHotkeys['nav-up'] === 'Ctrl+ArrowUp') {
+              if (mergedHotkeys['nav-up'] === 'Alt+ArrowUp') {
                 mergedHotkeys['nav-up'] = DEFAULT_HOTKEYS['nav-up'];
               }
-              if (mergedHotkeys['nav-down'] === 'Ctrl+ArrowDown') {
+              if (mergedHotkeys['nav-down'] === 'Alt+ArrowDown') {
                 mergedHotkeys['nav-down'] = DEFAULT_HOTKEYS['nav-down'];
+              }
+              if (mergedHotkeys['music-play-pause'] === 'Ctrl+Space') {
+                mergedHotkeys['music-play-pause'] = DEFAULT_HOTKEYS['music-play-pause'];
+              }
+              if (mergedHotkeys['music-prev'] === 'Ctrl+ArrowLeft') {
+                mergedHotkeys['music-prev'] = DEFAULT_HOTKEYS['music-prev'];
+              }
+              if (mergedHotkeys['music-next'] === 'Ctrl+ArrowRight') {
+                mergedHotkeys['music-next'] = DEFAULT_HOTKEYS['music-next'];
+              }
+              if (mergedHotkeys['music-mute'] === 'Ctrl+M') {
+                mergedHotkeys['music-mute'] = DEFAULT_HOTKEYS['music-mute'];
+              }
+              if (mergedHotkeys['music-drawer'] === 'Ctrl+P') {
+                mergedHotkeys['music-drawer'] = DEFAULT_HOTKEYS['music-drawer'];
+              }
+            }
+            if (!parsed.hotkeysMigratedV5) {
+              const migrateAltToTab: Array<[keyof typeof mergedHotkeys, string]> = [
+                ['music-play-pause', 'Alt+Space'],
+                ['music-prev', 'Alt+ArrowLeft'],
+                ['music-next', 'Alt+ArrowRight'],
+                ['music-vol-up', 'Alt+ArrowUp'],
+                ['music-vol-down', 'Alt+ArrowDown'],
+                ['music-mute', 'Alt+M'],
+                ['music-drawer', 'Alt+P'],
+              ];
+              for (const [k, oldVal] of migrateAltToTab) {
+                if (mergedHotkeys[k] === oldVal) {
+                  mergedHotkeys[k] = DEFAULT_HOTKEYS[k];
+                }
               }
             }
             setState({
@@ -508,6 +540,8 @@ export const App: React.FC = () => {
               hotkeys: mergedHotkeys,
               hotkeysMigratedV2: true,
               hotkeysMigratedV3: true,
+              hotkeysMigratedV4: true,
+              hotkeysMigratedV5: true,
               bookmarks: parsed.bookmarks || base.bookmarks,
               bookmarkFolders:
                 parsed.bookmarkFolders && parsed.bookmarkFolders.length > 0
@@ -2960,27 +2994,25 @@ export const App: React.FC = () => {
     } else if (shortcut === 'ctrl-0') {
       if (isInFocusMode) setState((prev) => ({ ...prev, globalPageZoom: 1 }));
       else updateCamera((c) => ({ ...c, zoom: 1 }));
-    } else if (shortcut === 'ctrl-space') {
+    } else if (shortcut === 'tab-space') {
       musicWidgetRef.current?.togglePlay();
-    } else if (shortcut === 'ctrl-m') {
+    } else if (shortcut === 'tab-m') {
       musicWidgetRef.current?.toggleMute();
-    } else if (shortcut === 'ctrl-p') {
+    } else if (shortcut === 'tab-p') {
       musicWidgetRef.current?.toggleDrawer();
+    } else if (shortcut === 'tab-arrowleft') {
+      musicWidgetRef.current?.prevTrack();
+    } else if (shortcut === 'tab-arrowright') {
+      musicWidgetRef.current?.nextTrack();
+    } else if (shortcut === 'tab-arrowup') {
+      musicWidgetRef.current?.adjustVolume(0.08);
+    } else if (shortcut === 'tab-arrowdown') {
+      musicWidgetRef.current?.adjustVolume(-0.08);
     } else if (shortcut === 'escape') {
       if (carouselOpen) setCarouselOpen(false);
       else if (canvasSwitcherOpen) setCanvasSwitcherOpen(false);
       else if (isInFocusMode) setFocusedNodeIds([]);
     } else if (shortcut.startsWith('ctrl-arrow')) {
-      const hk = stateRef.current.hotkeys;
-      const combo = `ctrl+${shortcut.slice(5)}`;
-      if (hk['music-prev']?.toLowerCase() === combo) {
-        musicWidgetRef.current?.prevTrack();
-        return;
-      }
-      if (hk['music-next']?.toLowerCase() === combo) {
-        musicWidgetRef.current?.nextTrack();
-        return;
-      }
       const current =
         activeWorkspace.nodes.find((n) => n.id === (zoomedNodeId || selectedNodeId || id)) ||
         activeWorkspace.nodes[0];
@@ -3659,6 +3691,29 @@ export const App: React.FC = () => {
         return;
       }
 
+      // Hold Tab (without Ctrl/Alt/Shift/Meta) as the Music Widget modifier key
+      if (
+        e.key === 'Tab' &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        !isEditable &&
+        !carouselOpen &&
+        !canvasSwitcherOpen &&
+        !settingsOpen &&
+        !paletteOpen &&
+        !bookmarksOpen &&
+        !downloadsOpen &&
+        !passwordsOpen &&
+        !extensionsOpen
+      ) {
+        tabHeldRef.current = true;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
       // Secondary standard Redo combo: Ctrl+Shift+Z (when not typing in an input)
       if (
         !isEditable &&
@@ -3674,7 +3729,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      const action = matchHotkeyEvent(e, state.hotkeys, isEditable);
+      const action = matchHotkeyEvent(e, state.hotkeys, isEditable, tabHeldRef.current);
       if (!action) return;
 
       // Never hijack native text undo/redo inside inputs/textareas
@@ -3721,6 +3776,10 @@ export const App: React.FC = () => {
         musicWidgetRef.current?.prevTrack();
       } else if (action === 'music-next') {
         musicWidgetRef.current?.nextTrack();
+      } else if (action === 'music-vol-up') {
+        musicWidgetRef.current?.adjustVolume(0.08);
+      } else if (action === 'music-vol-down') {
+        musicWidgetRef.current?.adjustVolume(-0.08);
       } else if (action === 'music-mute') {
         musicWidgetRef.current?.toggleMute();
       } else if (action === 'music-drawer') {
@@ -3760,8 +3819,20 @@ export const App: React.FC = () => {
       }
     };
 
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') tabHeldRef.current = false;
+    };
+    const onBlur = () => {
+      tabHeldRef.current = false;
+    };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
+    };
   }, [
     settingsOpen,
     updateModalOpen,
@@ -4610,7 +4681,7 @@ export const App: React.FC = () => {
       {!state.hideMusicWidget && (
         <MusicWidget
           ref={musicWidgetRef}
-          hidden={isInFocusMode}
+          hidden={false}
           service={state.musicService ?? null}
           onSelectService={(svc) =>
             setState((prev) => ({ ...prev, musicService: svc }))

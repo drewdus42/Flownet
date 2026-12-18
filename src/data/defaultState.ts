@@ -129,7 +129,7 @@ export function createInitialState(): FlownetState {
       overlayAlpha: 0.79,
       showDotGrid: true,
     },
-    searchEngine: 'google',
+    searchEngine: 'duckduckgo',
     customSearchUrl: '',
     hotkeys: { ...DEFAULT_HOTKEYS },
     hideMusicWidget: false,

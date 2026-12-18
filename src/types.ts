@@ -28,6 +28,8 @@ export type RemappableAction =
   | 'music-play-pause'
   | 'music-prev'
   | 'music-next'
+  | 'music-vol-up'
+  | 'music-vol-down'
   | 'music-mute'
   | 'music-drawer'
   | 'nav-left'
@@ -181,6 +183,8 @@ export interface FlownetState {
   hotkeys: HotkeyMap;
   hotkeysMigratedV2?: boolean;
   hotkeysMigratedV3?: boolean;
+  hotkeysMigratedV4?: boolean;
+  hotkeysMigratedV5?: boolean;
   pinnedExtensionIds?: string[];
   defaultFrameWidth?: number;
   defaultFrameHeight?: number;
