@@ -134,6 +134,9 @@ export function createInitialState(): FlownetState {
     hotkeys: { ...DEFAULT_HOTKEYS },
     hideMusicWidget: false,
     musicService: null,
+    musicVolume: 0.8,
+    musicMuted: false,
+    musicLastSession: null,
     onboardingCompleted: false,
   };
 }

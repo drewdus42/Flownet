@@ -2874,6 +2874,9 @@ export const App: React.FC = () => {
       } else {
         handleSelectNode(node.id);
         setZoomedNodeId(node.id);
+        if (node.kind !== 'image') {
+          setBgBootedIds((prev) => (prev[node.id] ? prev : { ...prev, [node.id]: true }));
+        }
         animateCameraTo(computeZoomFitNodeCamera(node, rect.width, rect.height), 380);
         window.setTimeout(() => focusFrameWebview(node.id), 430);
       }
@@ -4683,8 +4686,17 @@ export const App: React.FC = () => {
           ref={musicWidgetRef}
           hidden={false}
           service={state.musicService ?? null}
+          initialVolume={state.musicVolume}
+          initialMuted={state.musicMuted}
+          savedSession={state.musicLastSession}
           onSelectService={(svc) =>
             setState((prev) => ({ ...prev, musicService: svc }))
+          }
+          onChangeVolume={(vol, muted) =>
+            setState((prev) => ({ ...prev, musicVolume: vol, musicMuted: muted }))
+          }
+          onSaveSession={(session) =>
+            setState((prev) => ({ ...prev, musicLastSession: session }))
           }
         />
       )}
@@ -5216,7 +5228,10 @@ export const App: React.FC = () => {
         isOpen={extensionsOpen}
         pinnedExtensionIds={pinnedExtensionIds}
         onTogglePinExtension={togglePinExtension}
-        onOpenStoreUrl={(url) => createFrame(url)}
+        onOpenStoreUrl={(url) => {
+          setExtensionsOpen(false);
+          createFrame(url, undefined, { zoomFit: true, animateZoom: true });
+        }}
         onOpenExtensionOptions={openExtensionOptions}
         onExtensionsChanged={setInstalledExtensions}
         onClose={() => setExtensionsOpen(false)}

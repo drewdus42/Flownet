@@ -234,6 +234,7 @@ function ensureActorBridgeListener(): void {
         imageUrl?: string;
         selectionText?: string;
         isEditable?: boolean;
+        docLang?: string;
       };
       const br = p.id ? browsers.get(p.id) : undefined;
       if (p.id && br) {
@@ -651,6 +652,313 @@ function closeFlownetContextMenu(): void {
   }
 }
 
+interface TranslationsActorLike {
+  languageState?: {
+    detectedLanguages?: {
+      docLangTag?: string;
+      userLangTag?: string;
+    };
+    requestedLanguagePair?: {
+      sourceLanguage?: string;
+      targetLanguage?: string;
+    } | null;
+  };
+  getLangTags?: () => Promise<{
+    docLangTag?: string;
+    userLangTag?: string;
+    isDocLangTagSupported?: boolean;
+  } | null>;
+  translate?: (
+    pair: { sourceLanguage: string; targetLanguage: string },
+    reportAsAutoTranslate?: boolean
+  ) => Promise<void>;
+  restorePage?: () => void;
+}
+
+const TRANSLATE_TARGET_LANGUAGES: Array<{ code: string; label: string }> = [
+  { code: 'en', label: 'English' },
+  { code: 'es', label: 'Spanish' },
+  { code: 'fr', label: 'French' },
+  { code: 'de', label: 'German' },
+  { code: 'it', label: 'Italian' },
+  { code: 'pt', label: 'Portuguese' },
+  { code: 'nl', label: 'Dutch' },
+  { code: 'pl', label: 'Polish' },
+  { code: 'ru', label: 'Russian' },
+  { code: 'uk', label: 'Ukrainian' },
+  { code: 'tr', label: 'Turkish' },
+  { code: 'ja', label: 'Japanese' },
+  { code: 'ko', label: 'Korean' },
+  { code: 'zh-Hans', label: 'Chinese (Simplified)' },
+];
+
+function getLangDisplayName(code: string): string {
+  const match = TRANSLATE_TARGET_LANGUAGES.find(
+    (l) => l.code.toLowerCase() === code.toLowerCase()
+  );
+  if (match) return match.label;
+  try {
+    const dn = new Intl.DisplayNames(['en'], { type: 'language' });
+    return dn.of(code) || code.toUpperCase();
+  } catch {
+    return code.toUpperCase();
+  }
+}
+
+let cachedTranslationsParent: {
+  onLocationChange?: (
+    win: Window,
+    locationURI: unknown,
+    webProgress: unknown,
+    flags: number
+  ) => void;
+} | null | undefined;
+
+function getTranslationsParentModule() {
+  if (cachedTranslationsParent !== undefined) return cachedTranslationsParent;
+  try {
+    const mod = geckoWin.ChromeUtils?.importESModule('resource://gre/actors/TranslationsParent.sys.mjs');
+    cachedTranslationsParent =
+      (mod?.TranslationsParent as typeof cachedTranslationsParent) || null;
+  } catch (_) {
+    cachedTranslationsParent = null;
+  }
+  return cachedTranslationsParent;
+}
+
+function getTranslationsActor(browser: GeckoBrowserElement): TranslationsActorLike | null {
+  try {
+    const actor = browser.browsingContext?.currentWindowGlobal?.getActor?.('Translations');
+    return (actor as unknown as TranslationsActorLike) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function translateFramePage(
+  browser: GeckoBrowserElement,
+  targetLanguage: string,
+  fallbackDocLang?: string
+): Promise<void> {
+  const targetLabel = getLangDisplayName(targetLanguage);
+  const actor = getTranslationsActor(browser);
+  if (!actor || typeof actor.translate !== 'function') {
+    emitBridgeEvent('extension-install-status', {
+      status: 'error',
+      message: 'Built-in page translation is unavailable on this page.',
+    });
+    return;
+  }
+
+  const cleanTarget = targetLanguage.trim();
+  const baseTarget = cleanTarget.split('-')[0].toLowerCase();
+
+  // Always call Firefox's native neural language detector first so actor.languageState
+  // is initialized from the actual page text (GitHub pages have <html lang="en"> even for Chinese READMEs!).
+  const detected = await actor.getLangTags?.().catch(() => null);
+  let sourceLanguage =
+    detected?.docLangTag ||
+    actor.languageState?.detectedLanguages?.docLangTag ||
+    '';
+
+  const cleanFallback = (fallbackDocLang || '').trim();
+  const baseFallback = cleanFallback.split('-')[0].toLowerCase();
+  if (
+    (!sourceLanguage || sourceLanguage.split('-')[0].toLowerCase() === baseTarget) &&
+    cleanFallback &&
+    baseFallback !== baseTarget
+  ) {
+    sourceLanguage = cleanFallback;
+  }
+
+  const cleanSrc = sourceLanguage.trim();
+  const baseSrc = cleanSrc.split('-')[0].toLowerCase();
+
+  if (!cleanSrc) {
+    emitBridgeEvent('extension-install-status', {
+      status: 'error',
+      message: 'Could not detect this page’s source language.',
+    });
+    return;
+  }
+  if (baseSrc === baseTarget && cleanSrc.toLowerCase() === cleanTarget.toLowerCase()) {
+    emitBridgeEvent('extension-install-status', {
+      status: 'installed',
+      message: `This page is already in ${targetLabel}.`,
+    });
+    return;
+  }
+
+  try {
+    emitBridgeEvent('extension-install-status', {
+      status: 'downloading',
+      message: `Translating page to ${targetLabel}...`,
+    });
+    await actor.translate(
+      { sourceLanguage: cleanSrc, targetLanguage: cleanTarget },
+      false
+    );
+    emitBridgeEvent('extension-install-status', {
+      status: 'installed',
+      message: `Translated page to ${targetLabel}`,
+    });
+  } catch (e) {
+    // Retry once with base language tag (e.g. "es-MX" -> "es")
+    if (baseSrc !== cleanSrc.toLowerCase()) {
+      try {
+        await actor.translate(
+          { sourceLanguage: baseSrc, targetLanguage: cleanTarget },
+          false
+        );
+        emitBridgeEvent('extension-install-status', {
+          status: 'installed',
+          message: `Translated page to ${targetLabel}`,
+        });
+        return;
+      } catch (_) {}
+    }
+    emitBridgeEvent('extension-install-status', {
+      status: 'error',
+      message: `Could not translate page (${cleanSrc} → ${targetLabel}).`,
+    });
+    void e;
+  }
+}
+
+function restoreFrameTranslation(browser: GeckoBrowserElement): void {
+  const actor = getTranslationsActor(browser);
+  if (actor && typeof actor.restorePage === 'function') {
+    try {
+      actor.restorePage();
+      emitBridgeEvent('extension-install-status', {
+        status: 'installed',
+        message: 'Restored original page language',
+      });
+      return;
+    } catch (_) {}
+  }
+  try {
+    browser.reload?.();
+  } catch (_) {}
+}
+
+function appendTranslateSubmenu(
+  menu: HTMLDivElement,
+  label: string,
+  menuX: number,
+  browser: GeckoBrowserElement,
+  fallbackDocLang?: string
+): void {
+  const subWrap = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+  subWrap.style.cssText = 'position: relative; width: 100%;';
+
+  const subTrigger = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+  subTrigger.type = 'button';
+  subTrigger.style.cssText = `
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    text-align: left;
+    padding: 7px 10px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #f3f4f6;
+    font-size: 13px;
+    cursor: pointer;
+    white-space: nowrap;
+  `;
+  const triggerLabel = document.createElementNS(HTML_NS, 'span');
+  triggerLabel.textContent = label;
+  const triggerArrow = document.createElementNS(HTML_NS, 'span');
+  triggerArrow.textContent = '▸';
+  triggerArrow.style.cssText = 'color: rgba(255,255,255,0.45); font-size: 11px; margin-left: 12px;';
+  subTrigger.append(triggerLabel, triggerArrow);
+
+  const openLeft = menuX + 430 > window.innerWidth;
+  const subBridge = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+  subBridge.style.cssText = `
+    display: none;
+    position: absolute;
+    top: -12px;
+    ${openLeft ? 'right: 100%; padding-right: 10px;' : 'left: 100%; padding-left: 10px;'}
+    padding-top: 6px;
+    padding-bottom: 6px;
+    z-index: 1000000;
+  `;
+
+  const subMenu = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+  subMenu.style.cssText = `
+    min-width: 185px;
+    max-height: 300px;
+    overflow-y: auto;
+    padding: 6px;
+    border-radius: 10px;
+    background: rgba(18, 19, 28, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+  `;
+  subBridge.appendChild(subMenu);
+
+  for (const lang of TRANSLATE_TARGET_LANGUAGES) {
+    const b = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+    b.type = 'button';
+    b.textContent = lang.label;
+    b.style.cssText = `
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 6px 10px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: #f3f4f6;
+      font-size: 13px;
+      cursor: pointer;
+      white-space: nowrap;
+    `;
+    b.addEventListener('mouseenter', () => {
+      b.style.background = 'rgba(124, 140, 255, 0.24)';
+    });
+    b.addEventListener('mouseleave', () => {
+      b.style.background = 'transparent';
+    });
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeFlownetContextMenu();
+      void translateFramePage(browser, lang.code, fallbackDocLang);
+    });
+    subMenu.appendChild(b);
+  }
+
+  let closeSubTimer: number | null = null;
+  const openSub = () => {
+    if (closeSubTimer !== null) {
+      window.clearTimeout(closeSubTimer);
+      closeSubTimer = null;
+    }
+    subTrigger.style.background = 'rgba(124, 140, 255, 0.24)';
+    subBridge.style.display = 'block';
+  };
+  const scheduleCloseSub = () => {
+    if (closeSubTimer !== null) window.clearTimeout(closeSubTimer);
+    closeSubTimer = window.setTimeout(() => {
+      closeSubTimer = null;
+      subTrigger.style.background = 'transparent';
+      subBridge.style.display = 'none';
+    }, 220);
+  };
+
+  subWrap.addEventListener('mouseenter', openSub);
+  subWrap.addEventListener('mouseleave', scheduleCloseSub);
+  subBridge.addEventListener('mouseenter', openSub);
+  subBridge.addEventListener('mouseleave', scheduleCloseSub);
+
+  subWrap.append(subTrigger, subBridge);
+  menu.appendChild(subWrap);
+}
+
 function showFlownetContextMenu(
   id: string,
   browser: GeckoBrowserElement,
@@ -661,6 +969,7 @@ function showFlownetContextMenu(
     imageUrl?: string;
     selectionText?: string;
     isEditable?: boolean;
+    docLang?: string;
   }
 ): void {
   closeFlownetContextMenu();
@@ -977,6 +1286,34 @@ function showFlownetContextMenu(
     const u = browser.currentURI?.spec || '';
     if (u) navigator.clipboard?.writeText(u).catch(() => {});
   });
+  const transActor = getTranslationsActor(browser);
+  const langState = transActor?.languageState;
+  const activePair = langState?.requestedLanguagePair;
+  if (activePair?.targetLanguage) {
+    addItem('Restore Original Page', () => {
+      restoreFrameTranslation(browser);
+    });
+  }
+  const userLang = (
+    langState?.detectedLanguages?.userLangTag ||
+    navigator.language ||
+    'en'
+  )
+    .split('-')[0]
+    .toLowerCase();
+  const docLang = (
+    langState?.detectedLanguages?.docLangTag ||
+    data.docLang ||
+    ''
+  ).trim();
+  const docBase = docLang.split('-')[0].toLowerCase();
+  if (docBase && docBase !== userLang) {
+    const targetName = getLangDisplayName(userLang);
+    addItem(`Translate Page to ${targetName}`, () => {
+      void translateFramePage(browser, userLang, docLang);
+    });
+  }
+  appendTranslateSubmenu(menu, 'Translate Page to…', x, browser, docLang);
   addSep();
   const ctxInfo = getFrameContextInfo(id);
   const otherWorkspaces = ctxInfo.workspaces.filter((ws) => ws.id !== ctxInfo.activeWorkspaceId);
@@ -1620,6 +1957,9 @@ export function registerGeckoBrowser(
           if (isTrackableFrameUrl(spec)) {
             lastTopUrl = spec;
             emitBridgeEvent('frame-navigated', { id, url: spec });
+            try {
+              getTranslationsParentModule()?.onLocationChange?.(window, location, wp, flags ?? 0);
+            } catch (_) {}
           }
           if (browser.contentTitle) {
             nativeTab.label = browser.contentTitle;
@@ -1644,6 +1984,9 @@ export function registerGeckoBrowser(
               const spec = browser.currentURI?.spec || '';
               if (spec && !spec.startsWith('about:blank')) {
                 emitBridgeEvent('frame-loaded', { id, url: spec });
+                try {
+                  void getTranslationsActor(browser)?.getLangTags?.().catch(() => {});
+                } catch (_) {}
               }
             }
           }
@@ -2955,7 +3298,7 @@ function ensureAddonObservers(): void {
     } catch (_) {}
   });
 
-  // Handle "Add to Firefox" confirmation notifications from addons.mozilla.org inside frames
+  // Handle "Add to Firefox" confirmation & permission prompts from addons.mozilla.org inside frames
   try {
     const w = window as unknown as {
       Services?: {
@@ -2966,34 +3309,105 @@ function ensureAddonObservers(): void {
     };
     const obs = w.Services?.obs;
     if (obs?.addObserver) {
+      const unwrapInfo = (subject: unknown): Record<string, unknown> | null => {
+        const raw =
+          (subject as { wrappedJSObject?: Record<string, unknown> })?.wrappedJSObject ??
+          (subject as Record<string, unknown>);
+        if (!raw) return null;
+        return (raw.info as Record<string, unknown> | undefined) ?? raw;
+      };
+      const triggerInstalls = (info: Record<string, unknown>) => {
+        const installFn = info.install as (() => void) | undefined;
+        if (typeof installFn === 'function') {
+          installFn();
+          return;
+        }
+        const installs = info.installs as Array<{ install?: () => void }> | undefined;
+        if (Array.isArray(installs)) {
+          for (const inst of installs) {
+            try {
+              inst?.install?.();
+            } catch (_) {}
+          }
+        }
+      };
+
       const installObserver = {
         observe(subject: unknown, topic: string) {
           try {
-            const info = (subject as { wrappedJSObject?: Record<string, unknown> })?.wrappedJSObject ??
-              (subject as Record<string, unknown>);
+            const info = unwrapInfo(subject);
             if (!info) return;
-            if (topic === 'addon-install-confirmation') {
+            if (
+              topic === 'webextension-permission-prompt' ||
+              topic === 'webextension-optional-permission-prompt' ||
+              topic === 'webextension-update-permission-prompt'
+            ) {
+              const addon = info.addon as { name?: string } | undefined;
+              const name = addon?.name || 'this Firefox extension';
+              const resolveFn = info.resolve as (() => void) | undefined;
+              const rejectFn = info.reject as (() => void) | undefined;
+              const promptText =
+                topic === 'webextension-update-permission-prompt'
+                  ? `Allow updated permissions for "${name}"?`
+                  : topic === 'webextension-optional-permission-prompt'
+                  ? `Allow additional permissions for "${name}"?`
+                  : `Install "${name}" in Flownet?`;
+              if (window.confirm(promptText)) {
+                emitBridgeEvent('extension-install-status', {
+                  status: 'downloading',
+                  message: `Installing ${name}...`,
+                });
+                resolveFn?.();
+              } else {
+                rejectFn?.();
+              }
+            } else if (topic === 'addon-install-confirmation') {
               const addon = info.addon as { name?: string } | undefined;
               const confirmFn = info.confirm as (() => void) | undefined;
               const cancelFn = info.cancel as (() => void) | undefined;
               const name = addon?.name || 'this Firefox extension';
               if (window.confirm(`Install "${name}" in Flownet?`)) {
-                confirmFn?.();
+                emitBridgeEvent('extension-install-status', {
+                  status: 'downloading',
+                  message: `Installing ${name}...`,
+                });
+                if (typeof confirmFn === 'function') confirmFn();
+                else triggerInstalls(info);
               } else {
                 cancelFn?.();
               }
             } else if (topic === 'addon-install-blocked') {
-              const installFn = info.install as (() => void) | undefined;
-              installFn?.();
+              triggerInstalls(info);
+            } else if (topic === 'addon-install-complete') {
+              emitBridgeEvent('extension-install-status', {
+                status: 'installed',
+                message: 'Extension installed!',
+              });
+            } else if (topic === 'addon-install-failed') {
+              emitBridgeEvent('extension-install-status', {
+                status: 'error',
+                message: 'Extension installation failed.',
+              });
             }
           } catch (_) {}
         },
       };
-      obs.addObserver(installObserver, 'addon-install-confirmation');
-      obs.addObserver(installObserver, 'addon-install-blocked');
+      for (const topic of [
+        'webextension-permission-prompt',
+        'webextension-optional-permission-prompt',
+        'webextension-update-permission-prompt',
+        'addon-install-confirmation',
+        'addon-install-blocked',
+        'addon-install-failed',
+        'addon-install-complete',
+      ]) {
+        obs.addObserver(installObserver, topic);
+      }
     }
   } catch (_) {}
 }
+
+ensureAddonObservers();
 
 export async function listBrowserExtensions(): Promise<BrowserExtensionInfo[]> {
   ensureGBrowserShim();

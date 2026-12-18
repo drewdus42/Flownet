@@ -301,6 +301,22 @@ export class FlownetContentChild extends JSWindowActorChild {
     const tag = (targetEl?.tagName || "").toUpperCase();
     const isEditable =
       tag === "INPUT" || tag === "TEXTAREA" || Boolean(targetEl?.isContentEditable);
+    let docLang = (this.document?.documentElement?.lang || "").trim();
+    if (!docLang || docLang.toLowerCase().startsWith("en")) {
+      try {
+        const sample = (this.document?.body?.innerText || "").slice(0, 4000);
+        const jp = (sample.match(/[\u3040-\u30ff]/g) || []).length;
+        const ko = (sample.match(/[\uac00-\ud7af]/g) || []).length;
+        const cjk = (sample.match(/[\u4e00-\u9fff]/g) || []).length;
+        const cyr = (sample.match(/[\u0400-\u04ff]/g) || []).length;
+        const ar = (sample.match(/[\u0600-\u06ff]/g) || []).length;
+        if (jp >= 25) docLang = "ja";
+        else if (ko >= 25) docLang = "ko";
+        else if (cjk >= 30) docLang = "zh-Hans";
+        else if (cyr >= 40) docLang = "ru";
+        else if (ar >= 40) docLang = "ar";
+      } catch (_) {}
+    }
     this.sendAsyncMessage("Flownet:ContextMenu", {
       screenX: event.screenX || 0,
       screenY: event.screenY || 0,
@@ -308,6 +324,7 @@ export class FlownetContentChild extends JSWindowActorChild {
       imageUrl,
       selectionText: sel,
       isEditable,
+      docLang,
     });
   }
 

@@ -51,6 +51,7 @@ export class FlownetContentParent extends JSWindowActorParent {
             imageUrl: message.data?.imageUrl || "",
             selectionText: message.data?.selectionText || "",
             isEditable: Boolean(message.data?.isEditable),
+            docLang: message.data?.docLang || "",
           };
           break;
         case "Flownet:DismissContextMenu":

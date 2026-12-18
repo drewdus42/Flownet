@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -151,9 +151,11 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
     const browser = document.createElementNS(XUL_NS, 'browser') as unknown as GeckoBrowserElement;
     browser.setAttribute('class', 'gecko-frame-browser');
     browser.setAttribute('type', 'content');
+    browser.setAttribute('messagemanagergroup', 'browsers');
     browser.setAttribute('remote', 'true');
     browser.setAttribute('maychangeremoteness', 'true');
     browser.setAttribute('allowfullscreen', 'true');
+    browser.setAttribute('transparent', 'true');
     if (isPrivate) {
       browser.setAttribute('usercontextid', String(PRIVATE_USER_CONTEXT_ID));
       browser.setAttribute('data-flownet-private', 'true');
@@ -202,8 +204,8 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
     };
   }, [isImageFrame, isPaused, hasBitmap, snapshot, veilVisible, browserMounted]);
 
-  // Blit GPU ImageBitmap onto the temporary anti-flash wake-up veil canvas (zero JPEG decode)
-  useEffect(() => {
+  // Blit GPU ImageBitmap onto the temporary anti-flash wake-up veil canvas synchronously before paint
+  useLayoutEffect(() => {
     if (!veilVisible || canvasComposited || preview) return;
     const c = veilCanvasRef.current;
     const bmp = getFrameBitmap(node.id);
@@ -683,7 +685,12 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
       )}
 
       {/* Live Gecko <browser> surface */}
-      <div className="frame-surface" ref={surfaceRef}>
+      <div
+        className={`frame-surface ${
+          !canvasComposited && !preview && veilVisible ? 'veil-active' : ''
+        }`}
+        ref={surfaceRef}
+      >
         {!canvasComposited && preview && (
           <img
             src={preview}

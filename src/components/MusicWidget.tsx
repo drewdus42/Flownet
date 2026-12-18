@@ -15,7 +15,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { MusicServiceId } from '../types';
+import { FlownetState, MusicServiceId } from '../types';
 import {
   allowMusicContainerAutoplay,
   GeckoBrowserElement,
@@ -143,38 +143,68 @@ export interface MusicWidgetHandle {
 interface MusicWidgetProps {
   hidden?: boolean;
   service: MusicServiceId | null;
+  initialVolume?: number;
+  initialMuted?: boolean;
+  savedSession?: FlownetState['musicLastSession'];
   onSelectService: (service: MusicServiceId) => void;
+  onChangeVolume?: (volume: number, muted: boolean) => void;
+  onSaveSession?: (session: NonNullable<FlownetState['musicLastSession']>) => void;
 }
 
 export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>(({
   hidden = false,
   service,
+  initialVolume,
+  initialMuted,
+  savedSession,
   onSelectService,
+  onChangeVolume,
+  onSaveSession,
 }, ref) => {
   const initialPrefs = useRef<SavedMusicPrefs>(loadPrefs());
+  const effectiveInitSession: SavedMusicPrefs =
+    savedSession && savedSession.url
+      ? {
+          ...initialPrefs.current,
+          lastService: savedSession.service,
+          lastUrl: savedSession.url,
+          lastTitle: savedSession.title,
+          lastArtist: savedSession.artist,
+          lastArtwork: savedSession.artwork,
+          lastDuration: savedSession.duration,
+        }
+      : initialPrefs.current;
   const canResumeInitial =
     Boolean(service) &&
-    initialPrefs.current.lastService === service &&
-    isUrlForService(initialPrefs.current.lastUrl, service);
+    effectiveInitSession.lastService === service &&
+    isUrlForService(effectiveInitSession.lastUrl, service);
 
   const [minimized, setMinimized] = useState<boolean>(
     Boolean(initialPrefs.current.minimized)
   );
-  const [volume, setVolume] = useState<number>(initialPrefs.current.volume ?? 0.8);
-  const [muted, setMuted] = useState<boolean>(Boolean(initialPrefs.current.muted));
+  const [volume, setVolume] = useState<number>(
+    typeof initialVolume === 'number' && Number.isFinite(initialVolume)
+      ? Math.max(0, Math.min(1, initialVolume))
+      : initialPrefs.current.volume ?? 0.8
+  );
+  const [muted, setMuted] = useState<boolean>(
+    typeof initialMuted === 'boolean'
+      ? initialMuted
+      : Boolean(initialPrefs.current.muted)
+  );
   const [booted, setBooted] = useState<boolean>(canResumeInitial);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [playback, setPlayback] = useState<MusicPlaybackState | null>(() => {
-    if (canResumeInitial && initialPrefs.current.lastTitle) {
+    if (canResumeInitial && effectiveInitSession.lastTitle) {
       return {
-        url: initialPrefs.current.lastUrl,
-        title: initialPrefs.current.lastTitle,
-        artist: initialPrefs.current.lastArtist || '',
+        url: effectiveInitSession.lastUrl,
+        title: effectiveInitSession.lastTitle,
+        artist: effectiveInitSession.lastArtist || '',
         album: '',
-        artwork: initialPrefs.current.lastArtwork || '',
+        artwork: effectiveInitSession.lastArtwork || '',
         isPlaying: false,
         currentTime: 0,
-        duration: initialPrefs.current.lastDuration || 0,
+        duration: effectiveInitSession.lastDuration || 0,
         hasTrack: true,
       };
     }
@@ -187,14 +217,15 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
   const serviceRef = useRef<MusicServiceId | null>(service);
   const volumeRef = useRef<number>(volume);
   const mutedRef = useRef<boolean>(muted);
+  const userChangedVolRef = useRef<boolean>(false);
   const lastAppliedMutedRef = useRef<boolean | null>(null);
   const volThrottleTimerRef = useRef<number | null>(null);
   const initialBootUrlRef = useRef<string | null>(
-    canResumeInitial ? initialPrefs.current.lastUrl || null : null
+    canResumeInitial ? effectiveInitSession.lastUrl || null : null
   );
   const autoPausePendingRef = useRef<boolean>(canResumeInitial);
   const autoPauseStartedAtRef = useRef<number>(canResumeInitial ? Date.now() : 0);
-  const lastSessionRef = useRef<SavedMusicPrefs>(initialPrefs.current);
+  const lastSessionRef = useRef<SavedMusicPrefs>(effectiveInitSession);
   const didTryAutoResumeRef = useRef<boolean>(canResumeInitial);
 
   serviceRef.current = service;
@@ -226,6 +257,23 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
     applyVolumeToBrowser(volumeRef.current, mutedRef.current, true);
   }, [applyVolumeToBrowser]);
 
+  // Sync persisted volume & mute when state file hydrates on startup
+  useEffect(() => {
+    if (userChangedVolRef.current) return;
+    if (typeof initialVolume === 'number' && Number.isFinite(initialVolume)) {
+      const clamped = Math.max(0, Math.min(1, initialVolume));
+      volumeRef.current = clamped;
+      setVolume(clamped);
+    }
+    if (typeof initialMuted === 'boolean') {
+      mutedRef.current = initialMuted;
+      setMuted(initialMuted);
+    }
+    if (browserRef.current) {
+      applyVolumeToBrowser(volumeRef.current, mutedRef.current, true);
+    }
+  }, [initialVolume, initialMuted, applyVolumeToBrowser]);
+
   // Persist collapsed state, volume, mute & last session
   useEffect(() => {
     lastSessionRef.current = {
@@ -237,33 +285,45 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
     savePrefs(lastSessionRef.current);
   }, [minimized, volume, muted]);
 
-  // Handle hydration case where service loads async after initial mount
+  // Handle hydration case where service or savedSession loads async after initial mount
   useEffect(() => {
     if (didTryAutoResumeRef.current || !service) return;
+    const srcSession: SavedMusicPrefs =
+      savedSession && savedSession.url
+        ? {
+            lastService: savedSession.service,
+            lastUrl: savedSession.url,
+            lastTitle: savedSession.title,
+            lastArtist: savedSession.artist,
+            lastArtwork: savedSession.artwork,
+            lastDuration: savedSession.duration,
+          }
+        : lastSessionRef.current;
     if (
-      lastSessionRef.current.lastService === service &&
-      isUrlForService(lastSessionRef.current.lastUrl, service)
+      srcSession.lastService === service &&
+      isUrlForService(srcSession.lastUrl, service)
     ) {
       didTryAutoResumeRef.current = true;
-      initialBootUrlRef.current = lastSessionRef.current.lastUrl || null;
+      lastSessionRef.current = { ...lastSessionRef.current, ...srcSession };
+      initialBootUrlRef.current = srcSession.lastUrl || null;
       autoPausePendingRef.current = true;
       autoPauseStartedAtRef.current = Date.now();
-      if (lastSessionRef.current.lastTitle) {
+      if (srcSession.lastTitle) {
         setPlayback({
-          url: lastSessionRef.current.lastUrl,
-          title: lastSessionRef.current.lastTitle,
-          artist: lastSessionRef.current.lastArtist || '',
+          url: srcSession.lastUrl,
+          title: srcSession.lastTitle,
+          artist: srcSession.lastArtist || '',
           album: '',
-          artwork: lastSessionRef.current.lastArtwork || '',
+          artwork: srcSession.lastArtwork || '',
           isPlaying: false,
           currentTime: 0,
-          duration: lastSessionRef.current.lastDuration || 0,
+          duration: srcSession.lastDuration || 0,
           hasTrack: true,
         });
       }
       setBooted(true);
     }
-  }, [service]);
+  }, [service, savedSession]);
 
   // If service is reset to null in Settings ("Ask"), unload player cleanly
   useEffect(() => {
@@ -414,16 +474,25 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
             prevSaved.lastArtwork !== next.artwork ||
             prevSaved.lastService !== service;
           if (changed) {
+            const nextSession = {
+              service,
+              url: nextResumableUrl!,
+              title: next.title || prevSaved.lastTitle,
+              artist: next.artist || '',
+              artwork: next.artwork || prevSaved.lastArtwork,
+              duration: next.duration > 0 ? next.duration : prevSaved.lastDuration,
+            };
             lastSessionRef.current = {
               ...prevSaved,
-              lastService: service,
-              lastUrl: nextResumableUrl,
-              lastTitle: next.title || prevSaved.lastTitle,
-              lastArtist: next.artist || '',
-              lastArtwork: next.artwork || prevSaved.lastArtwork,
-              lastDuration: next.duration > 0 ? next.duration : prevSaved.lastDuration,
+              lastService: nextSession.service,
+              lastUrl: nextSession.url,
+              lastTitle: nextSession.title,
+              lastArtist: nextSession.artist,
+              lastArtwork: nextSession.artwork,
+              lastDuration: nextSession.duration,
             };
             savePrefs(lastSessionRef.current);
+            onSaveSession?.(nextSession);
           }
         }
 
@@ -512,16 +581,19 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
   }, []);
 
   const handleToggleMute = useCallback(() => {
+    userChangedVolRef.current = true;
     setMuted((prev) => {
       const nextMuted = !prev;
       mutedRef.current = nextMuted;
       applyVolumeToBrowser(volumeRef.current, nextMuted, true);
+      onChangeVolume?.(volumeRef.current, nextMuted);
       return nextMuted;
     });
-  }, [applyVolumeToBrowser]);
+  }, [applyVolumeToBrowser, onChangeVolume]);
 
   const handleAdjustVolume = useCallback(
     (delta: number) => {
+      userChangedVolRef.current = true;
       const baseVol = mutedRef.current && delta > 0 ? 0 : volumeRef.current;
       const nextVol = Math.max(0, Math.min(1, Math.round((baseVol + delta) * 100) / 100));
       const nextMuted = nextVol <= 0.001;
@@ -530,8 +602,9 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
       setVolume(nextVol);
       setMuted(nextMuted);
       applyVolumeToBrowser(nextVol, nextMuted, true);
+      onChangeVolume?.(nextVol, nextMuted);
     },
-    [applyVolumeToBrowser]
+    [applyVolumeToBrowser, onChangeVolume]
   );
 
   useImperativeHandle(
@@ -612,6 +685,8 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
       setVolume(finalVol);
       setMuted(finalMuted);
       applyVolumeToBrowser(finalVol, finalMuted, true);
+      userChangedVolRef.current = true;
+      onChangeVolume?.(finalVol, finalMuted);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };

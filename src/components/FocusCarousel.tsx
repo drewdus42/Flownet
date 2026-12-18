@@ -376,11 +376,6 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
   const draggedNode = dragState ? nodes.find((n) => n.id === dragState.nodeId) : null;
   const hoveredNode =
     !dragState && hoveredCard ? nodes.find((n) => n.id === hoveredCard.nodeId) || null : null;
-  const backdropThumb =
-    (hoveredNode && thumbnails[hoveredNode.id]) ||
-    (primaryFocusedId && thumbnails[primaryFocusedId]) ||
-    (nodes[activeIndex] && thumbnails[nodes[activeIndex].id]) ||
-    null;
 
   return (
     <div
@@ -409,10 +404,7 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      {/* Blurred live preview of the current page behind the floating carousel/grid */}
-      {backdropThumb && (
-        <img src={backdropThumb} alt="" className="carousel-bg-blur" aria-hidden="true" />
-      )}
+      {/* Blur whatever live frame or split view is fullscreen behind the switcher */}
       <div className="carousel-bg-scrim" aria-hidden="true" />
 
       {/* Split-screen drop zone indicators while dragging a card */}

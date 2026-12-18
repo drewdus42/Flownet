@@ -192,6 +192,16 @@ export interface FlownetState {
   hideMinimap?: boolean;
   hideMusicWidget?: boolean;
   musicService?: MusicServiceId | null;
+  musicVolume?: number;
+  musicMuted?: boolean;
+  musicLastSession?: {
+    service: MusicServiceId;
+    url: string;
+    title?: string;
+    artist?: string;
+    artwork?: string;
+    duration?: number;
+  } | null;
   onboardingCompleted?: boolean;
   defaultSwitcherView?: 'carousel' | 'grid';
   dismissedUpdateVersion?: string;
