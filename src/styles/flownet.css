@@ -221,7 +221,8 @@ body,
 .win-ctrl-btn:hover { background: rgba(255, 255, 255, 0.09); color: var(--text-primary); }
 .win-ctrl-btn.close:hover { background: #e81123; color: #ffffff; }
 
-.workspace-pill-wrap { position: fixed; top: 4px; left: 50%; transform: translateX(-50%); z-index: 60; }
+.workspace-pill-wrap { position: fixed; top: 48px; right: 16px; left: auto; transform: none; z-index: 60; }
+.flownet-root.no-titlebar .workspace-pill-wrap { top: 12px; }
 .workspace-pill {
   display: inline-flex;
   align-items: center;
@@ -244,8 +245,9 @@ body,
 .workspace-menu {
   position: absolute;
   top: calc(100% + 10px);
-  left: 50%;
-  transform: translateX(-50%);
+  right: 0;
+  left: auto;
+  transform: none;
   width: 310px;
   padding: 12px;
   border-radius: 16px;
@@ -593,13 +595,14 @@ body,
 .dock-ctx-divider { height: 1px; background: var(--border-subtle); margin: 4px 0; }
 
 /* Bottom HUD */
-.hud-bottom-left { position: fixed; left: 16px; bottom: 16px; z-index: 25; display: flex; align-items: center; gap: 8px; }
+.hud-bottom-left { position: fixed; left: 50%; transform: translateX(-50%); bottom: 16px; z-index: 25; display: flex; align-items: center; gap: 8px; }
 .zoom-pill { display: inline-flex; align-items: center; height: 36px; padding: 0 4px; border-radius: 10px; background: var(--surface-glass); border: 1px solid var(--border-strong); }
 .zoom-pill button { border: none; background: transparent; color: var(--text-secondary); height: 28px; min-width: 28px; border-radius: 7px; cursor: pointer; }
 .hud-btn { width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface-glass); color: var(--text-secondary); display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .hud-btn:hover { color: var(--text-primary); border-color: var(--flownet-accent); }
-.hud-bottom-center { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 25; }
-.launcher-pill { display: inline-flex; align-items: center; gap: 10px; height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface-glass); color: var(--text-secondary); font-size: 13.5px; cursor: pointer; }
+.hud-bottom-center { position: fixed; top: 48px; left: 16px; bottom: auto; transform: none; z-index: 60; }
+.flownet-root.no-titlebar .hud-bottom-center { top: 12px; }
+.launcher-pill { display: inline-flex; align-items: center; gap: 10px; height: 38px; padding: 0 15px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface-glass); backdrop-filter: blur(14px); color: var(--text-secondary); font-size: 13.5px; cursor: pointer; }
 .launcher-pill kbd { font-size: 11px; padding: 2px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.08); color: var(--text-primary); }
 
 /* Focus Carousel & Split-Screen Drop Zones */
@@ -985,6 +988,8 @@ window {
 .app-titlebar input,
 .app-titlebar-controls,
 .workspace-pill-wrap,
+.hud-bottom-center,
+.launcher-pill,
 .ws-strip,
 .ws-strip button {
   -moz-window-dragging: no-drag;
@@ -1595,8 +1600,48 @@ window {
   flex-direction: column;
   gap: 2px;
   padding: 6px;
-  max-height: 320px;
+  max-height: 240px;
   overflow-y: auto;
+}
+
+.frame-menu-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.frame-menu-section-hdr {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.frame-menu-pill {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+}
+
+.frame-menu-pill.active {
+  background: var(--flownet-accent-soft);
+  color: var(--flownet-accent);
+}
+
+.frame-menu-pill.muted {
+  background: rgba(248, 113, 113, 0.16);
+  color: #f87171;
 }
 
 .frame-ext-popover-empty {

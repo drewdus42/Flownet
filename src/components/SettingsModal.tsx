@@ -23,11 +23,13 @@ interface SettingsModalProps {
   defaultFrameWidth: number;
   defaultFrameHeight: number;
   matchWindowAspectRatio: boolean;
+  hideMinimap: boolean;
   hotkeys: HotkeyMap;
   onUpdateBackground: (patch: Partial<CanvasBackgroundSettings>) => void;
   onUpdateSearchEngine: (engine: SearchEngineId, customUrl?: string) => void;
   onUpdateDefaultFrameSize: (width: number, height: number) => void;
   onToggleMatchWindowAspectRatio: (enabled: boolean) => void;
+  onToggleHideMinimap: (hidden: boolean) => void;
   onToggleForceDarkSites: (enabled: boolean) => void;
   onUpdateHotkey: (action: RemappableAction, combo: string) => void;
   onResetHotkeys: () => void;
@@ -45,11 +47,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   defaultFrameWidth,
   defaultFrameHeight,
   matchWindowAspectRatio,
+  hideMinimap,
   hotkeys,
   onUpdateBackground,
   onUpdateSearchEngine,
   onUpdateDefaultFrameSize,
   onToggleMatchWindowAspectRatio,
+  onToggleHideMinimap,
   onToggleForceDarkSites,
   onUpdateHotkey,
   onResetHotkeys,
@@ -433,6 +437,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </span>
                   );
                 })()}
+              </div>
+
+              <div className="setting-group">
+                <label className="setting-label">Canvas HUD</label>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={hideMinimap}
+                    onChange={(e) => onToggleHideMinimap(e.target.checked)}
+                  />
+                  <span>Hide minimap</span>
+                </label>
               </div>
             </div>
           )}

@@ -2160,11 +2160,12 @@ export function openExtensionPopup(params: {
   const initialH = Math.min(600, Math.max(220, params.height ?? 480));
   const margin = 10;
 
+  const topMin = /win/i.test(navigator.platform || '') ? 46 : 10;
   const clampPos = (x: number, y: number, w: number, h: number) => {
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
     const left = Math.max(margin, Math.min(x, vw - w - margin));
-    const top = Math.max(46, Math.min(y, vh - h - margin));
+    const top = Math.max(topMin, Math.min(y, vh - h - margin));
     return { left, top };
   };
 

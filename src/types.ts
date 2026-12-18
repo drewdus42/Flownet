@@ -169,4 +169,5 @@ export interface FlownetState {
   defaultFrameWidth?: number;
   defaultFrameHeight?: number;
   matchWindowAspectRatio?: boolean;
+  hideMinimap?: boolean;
 }

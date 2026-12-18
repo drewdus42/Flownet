@@ -9,13 +9,17 @@ import {
   Globe,
   KeyRound,
   Maximize2,
+  Menu,
   Minus,
+  Moon,
   Pin,
   Puzzle,
   Search,
   Settings,
   Smartphone,
   Square,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { BookmarkPromptModal } from './components/BookmarkPromptModal';
@@ -104,6 +108,7 @@ import { DesktopPeerStatus, DesktopPeerSyncManager } from './utils/peerSync';
 import { getDisplayHost, getFallbackFavicon, normalizeUserInputToUrl } from './utils/url';
 
 export const App: React.FC = () => {
+  const isWindows = useMemo(() => /win/i.test(navigator.platform || ''), []);
   const [state, setState] = useState<FlownetState>(() => createInitialState());
   const [hydrated, setHydrated] = useState(false);
   const [credentials, setCredentials] = useState<SavedCredential[]>([]);
@@ -698,16 +703,6 @@ export const App: React.FC = () => {
   const enabledExtensions = useMemo(
     () => installedExtensions.filter((ext) => ext.enabled),
     [installedExtensions]
-  );
-
-  const toolbarExtensions = useMemo(
-    () =>
-      enabledExtensions.filter(
-        (ext) =>
-          (ext.popupUrl || ext.optionsUrl || ext.hasAction) &&
-          pinnedExtensionIds.includes(ext.id)
-      ),
-    [enabledExtensions, pinnedExtensionIds]
   );
 
   const handleToggleExtensionPopup = useCallback(
@@ -2453,7 +2448,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="flownet-root"
+      className={`flownet-root ${isWindows ? '' : 'no-titlebar'}`}
       style={
         {
           '--flownet-accent': theme.accent,
@@ -2550,10 +2545,6 @@ export const App: React.FC = () => {
                     (!wsDomFullscreen && wsFocusMode && splitIdx === -1);
                   const frameIsActive = isWsActive && !hiddenByFocus;
                   const isBookmarked = state.bookmarks.some((b) => b.url === node.url);
-                  const isDarkForced =
-                    node.forceDark !== null && node.forceDark !== undefined
-                      ? node.forceDark
-                      : state.forceDarkSites;
 
                   return (
                     <CanvasFrame
@@ -2571,15 +2562,7 @@ export const App: React.FC = () => {
                       hasSelection={isWsActive && Boolean(selectedNodeId)}
                       isAudible={Boolean(audibleMap[node.id])}
                       isBookmarked={isBookmarked}
-                      isDarkForced={isDarkForced}
-                      extensions={toolbarExtensions}
-                      enabledExtensionCount={enabledExtensions.length}
-                      activeExtPopupId={
-                        isWsActive && activeExtPopup && activeExtPopup.cardId === node.id
-                          ? activeExtPopup.extId
-                          : null
-                      }
-                      isExtMenuOpen={
+                      isMenuOpen={
                         isWsActive && Boolean(frameExtMenu && frameExtMenu.nodeId === node.id)
                       }
                       splitSlot={
@@ -2614,25 +2597,8 @@ export const App: React.FC = () => {
                         void navigateFrame(id, url);
                       }}
                       onAction={(id, act) => void frameAction(id, act)}
-                      onToggleExtensionPopup={handleToggleExtensionPopup}
-                      onToggleExtensionsMenu={handleToggleFrameExtensionsMenu}
-                      onToggleMute={handleToggleMute}
-                      onToggleDark={handleToggleDark}
+                      onToggleFrameMenu={handleToggleFrameExtensionsMenu}
                       onBookmarkClick={(n) => setBookmarkPromptNode(n)}
-                      onSendToPhone={(n) => {
-                        const sentLive = peerSyncRef.current?.sendTabToPhone(
-                          n.url,
-                          n.title || getDisplayHost(n.url)
-                        );
-                        setExtToast({
-                          status: 'installed',
-                          message: sentLive
-                            ? `Sent "${n.title || getDisplayHost(n.url)}" to Phone!`
-                            : `Queued "${n.title || getDisplayHost(n.url)}" for Phone (will deliver on reconnect)`,
-                        });
-                        if (extToastTimerRef.current) window.clearTimeout(extToastTimerRef.current);
-                        extToastTimerRef.current = window.setTimeout(() => setExtToast(null), 3500);
-                      }}
                       onBranch={(parent) =>
                         createFrame('https://www.google.com', parent, {
                           zoomFit: true,
@@ -2678,53 +2644,55 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {/* Custom Themed Frameless Window Titlebar */}
-      <div
-        className="app-titlebar"
-        onPointerDown={(e) => {
-          if (e.button !== 0) return;
-          if ((e.target as HTMLElement).closest('button')) return;
-          e.stopPropagation();
-          if (e.detail === 2) {
-            windowToggleMaximize();
-          } else {
-            windowDrag();
-          }
-        }}
-      >
-        <div className="app-titlebar-brand">
-          <img
-            src="chrome://flownet/content/logo.png"
-            alt="Flownet"
-            className="app-brand-logo"
-            draggable={false}
-          />
-          <span className="app-brand-name">Flownet</span>
+      {/* Custom Themed Frameless Window Titlebar (Windows only) */}
+      {isWindows && (
+        <div
+          className="app-titlebar"
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            if ((e.target as HTMLElement).closest('button')) return;
+            e.stopPropagation();
+            if (e.detail === 2) {
+              windowToggleMaximize();
+            } else {
+              windowDrag();
+            }
+          }}
+        >
+          <div className="app-titlebar-brand">
+            <img
+              src="chrome://flownet/content/logo.png"
+              alt="Flownet"
+              className="app-brand-logo"
+              draggable={false}
+            />
+            <span className="app-brand-name">Flownet</span>
+          </div>
+          <div className="app-titlebar-controls">
+            <button
+              className="win-ctrl-btn"
+              onClick={() => windowMinimize()}
+              title="Minimize"
+            >
+              <Minus size={14} />
+            </button>
+            <button
+              className="win-ctrl-btn"
+              onClick={() => windowToggleMaximize()}
+              title={isWindowMaximized ? 'Restore' : 'Maximize'}
+            >
+              {isWindowMaximized ? <Copy size={12} /> : <Square size={12} />}
+            </button>
+            <button
+              className="win-ctrl-btn close"
+              onClick={() => windowClose()}
+              title="Close"
+            >
+              <X size={15} />
+            </button>
+          </div>
         </div>
-        <div className="app-titlebar-controls">
-          <button
-            className="win-ctrl-btn"
-            onClick={() => windowMinimize()}
-            title="Minimize"
-          >
-            <Minus size={14} />
-          </button>
-          <button
-            className="win-ctrl-btn"
-            onClick={() => windowToggleMaximize()}
-            title={isWindowMaximized ? 'Restore' : 'Maximize'}
-          >
-            {isWindowMaximized ? <Copy size={12} /> : <Square size={12} />}
-          </button>
-          <button
-            className="win-ctrl-btn close"
-            onClick={() => windowClose()}
-            title="Close"
-          >
-            <X size={15} />
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* Top Workspace Switcher Pill (or Split Switcher + Downloads in Focus Mode) */}
       {isInFocusMode ? (
@@ -3036,26 +3004,28 @@ export const App: React.FC = () => {
             </button>
           </div>
 
-          <CanvasMinimap
-            nodes={activeWorkspace.nodes}
-            edges={activeWorkspace.edges}
-            camera={activeWorkspace.camera}
-            viewportWidth={viewportRef.current?.clientWidth || window.innerWidth}
-            viewportHeight={viewportRef.current?.clientHeight || window.innerHeight}
-            selectedNodeId={selectedNodeId}
-            accentColor={theme.accent}
-            onPanToWorld={(worldX, worldY) => {
-              cancelWheelZoomAnim();
-              const vw = viewportRef.current?.clientWidth || window.innerWidth;
-              const vh = viewportRef.current?.clientHeight || window.innerHeight;
-              updateCamera((cam) => ({
-                ...cam,
-                x: vw / 2 - worldX * cam.zoom,
-                y: vh / 2 - worldY * cam.zoom,
-              }));
-            }}
-            onFitView={handleFitView}
-          />
+          {!state.hideMinimap && (
+            <CanvasMinimap
+              nodes={activeWorkspace.nodes}
+              edges={activeWorkspace.edges}
+              camera={activeWorkspace.camera}
+              viewportWidth={viewportRef.current?.clientWidth || window.innerWidth}
+              viewportHeight={viewportRef.current?.clientHeight || window.innerHeight}
+              selectedNodeId={selectedNodeId}
+              accentColor={theme.accent}
+              onPanToWorld={(worldX, worldY) => {
+                cancelWheelZoomAnim();
+                const vw = viewportRef.current?.clientWidth || window.innerWidth;
+                const vh = viewportRef.current?.clientHeight || window.innerHeight;
+                updateCamera((cam) => ({
+                  ...cam,
+                  x: vw / 2 - worldX * cam.zoom,
+                  y: vh / 2 - worldY * cam.zoom,
+                }));
+              }}
+              onFitView={handleFitView}
+            />
+          )}
         </>
       )}
 
@@ -3299,17 +3269,23 @@ export const App: React.FC = () => {
         onClose={() => setDownloadsOpen(false)}
       />
 
-      {/* Per-Frame Extensions Popover (anchored to the clicked frame's Puzzle button) */}
+      {/* Per-Frame Hamburger Menu Popover (Mute, Dark Mode, Send to Phone, Downloads, Extensions) */}
       {(() => {
         if (!frameExtMenu) return null;
         const targetNode = activeWorkspace.nodes.find((n) => n.id === frameExtMenu.nodeId);
         if (!targetNode) return null;
-        const menuW = 300;
+        const menuW = 290;
         const vw = window.innerWidth || 1280;
         const vh = window.innerHeight || 800;
+        const topMin = isWindows ? 46 : 10;
         const left = Math.max(10, Math.min(Math.round(frameExtMenu.anchorRect.right - menuW), vw - menuW - 10));
-        const top = Math.max(46, Math.min(Math.round(frameExtMenu.anchorRect.bottom + 8), vh - 260));
+        const top = Math.max(topMin, Math.min(Math.round(frameExtMenu.anchorRect.bottom + 8), vh - 360));
         const host = getDisplayHost(targetNode.url);
+        const targetIsAudible = Boolean(audibleMap[targetNode.id]);
+        const targetIsDark =
+          targetNode.forceDark !== null && targetNode.forceDark !== undefined
+            ? targetNode.forceDark
+            : state.forceDarkSites;
         return (
           <div
             className="frame-ext-popover-backdrop"
@@ -3325,13 +3301,99 @@ export const App: React.FC = () => {
             >
               <div className="frame-ext-popover-header">
                 <div className="frame-ext-popover-title">
-                  <Puzzle size={14} />
-                  <span>Extensions</span>
+                  <Menu size={14} />
+                  <span>Frame Menu</span>
                 </div>
                 <span className="frame-ext-popover-host" title={targetNode.url}>
                   {host}
                 </span>
               </div>
+
+              <div className="frame-menu-actions">
+                <button
+                  type="button"
+                  className={`frame-ext-popover-item ${
+                    targetNode.muted ? 'muted-active' : targetIsAudible ? 'audible-active' : ''
+                  }`}
+                  onClick={() => handleToggleMute(targetNode)}
+                >
+                  <span className="frame-ext-popover-icon">
+                    {targetNode.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                  </span>
+                  <span className="frame-ext-popover-name">
+                    {targetNode.muted ? 'Unmute Frame' : 'Mute Frame'}
+                  </span>
+                  {targetNode.muted ? (
+                    <span className="frame-menu-pill muted">Muted</span>
+                  ) : targetIsAudible ? (
+                    <span className="frame-menu-pill active">Playing</span>
+                  ) : null}
+                </button>
+
+                <button
+                  type="button"
+                  className={`frame-ext-popover-item ${targetIsDark ? 'dark-active' : ''}`}
+                  onClick={() => handleToggleDark(targetNode)}
+                >
+                  <span className="frame-ext-popover-icon">
+                    <Moon size={15} />
+                  </span>
+                  <span className="frame-ext-popover-name">Dark Mode</span>
+                  <span className={`frame-menu-pill ${targetIsDark ? 'active' : ''}`}>
+                    {targetIsDark ? 'On' : 'Off'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="frame-ext-popover-item"
+                  onClick={() => {
+                    const sentLive = peerSyncRef.current?.sendTabToPhone(
+                      targetNode.url,
+                      targetNode.title || host
+                    );
+                    setExtToast({
+                      status: 'installed',
+                      message: sentLive
+                        ? `Sent "${targetNode.title || host}" to Phone!`
+                        : `Queued "${targetNode.title || host}" for Phone (will deliver on reconnect)`,
+                    });
+                    if (extToastTimerRef.current) window.clearTimeout(extToastTimerRef.current);
+                    extToastTimerRef.current = window.setTimeout(() => setExtToast(null), 3500);
+                    setFrameExtMenu(null);
+                  }}
+                >
+                  <span className="frame-ext-popover-icon">
+                    <Smartphone size={15} />
+                  </span>
+                  <span className="frame-ext-popover-name">Send to Phone</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="frame-ext-popover-item"
+                  onClick={() => {
+                    setFrameExtMenu(null);
+                    setDownloadsOpen(true);
+                  }}
+                >
+                  <span className="frame-ext-popover-icon">
+                    <Download size={15} />
+                  </span>
+                  <span className="frame-ext-popover-name">Downloads</span>
+                  {activeDownloadInfo.active && (
+                    <span className="frame-menu-pill active">
+                      {activeDownloadInfo.progress}%
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              <div className="frame-menu-section-hdr">
+                <Puzzle size={12} />
+                <span>Extensions</span>
+              </div>
+
               <div className="frame-ext-popover-list">
                 {enabledExtensions.length === 0 ? (
                   <div className="frame-ext-popover-empty">
@@ -3370,11 +3432,7 @@ export const App: React.FC = () => {
                             type="button"
                             className={`frame-ext-popover-pin ${isPinned ? 'pinned' : ''}`}
                             onClick={() => togglePinExtension(ext.id)}
-                            title={
-                              isPinned
-                                ? 'Unpin from frame toolbars'
-                                : 'Pin directly to every frame toolbar'
-                            }
+                            title={isPinned ? 'Pinned' : 'Pin extension'}
                           >
                             <Pin size={12} />
                           </button>
@@ -3473,6 +3531,7 @@ export const App: React.FC = () => {
         defaultFrameWidth={state.defaultFrameWidth ?? DEFAULT_CARD_WIDTH}
         defaultFrameHeight={state.defaultFrameHeight ?? DEFAULT_CARD_HEIGHT}
         matchWindowAspectRatio={Boolean(state.matchWindowAspectRatio)}
+        hideMinimap={Boolean(state.hideMinimap)}
         hotkeys={state.hotkeys}
         onUpdateBackground={(patch: Partial<CanvasBackgroundSettings>) =>
           setState((prev) => ({ ...prev, background: { ...prev.background, ...patch } }))
@@ -3493,6 +3552,9 @@ export const App: React.FC = () => {
         }
         onToggleMatchWindowAspectRatio={(enabled) =>
           setState((prev) => ({ ...prev, matchWindowAspectRatio: enabled }))
+        }
+        onToggleHideMinimap={(hidden) =>
+          setState((prev) => ({ ...prev, hideMinimap: hidden }))
         }
         onToggleForceDarkSites={(enabled) => {
           setState((prev) => ({ ...prev, forceDarkSites: enabled }));

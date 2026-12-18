@@ -6,17 +6,13 @@ import {
   GitBranchPlus,
   Globe,
   Maximize2,
+  Menu,
   Minimize2,
-  Moon,
-  Puzzle,
   RotateCw,
-  Smartphone,
   Star,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
-import { BrowserExtensionInfo, CanvasFrameNode } from '../types';
+import { CanvasFrameNode } from '../types';
 import { MIN_CARD_HEIGHT, MIN_CARD_WIDTH } from '../utils/geometry';
 import {
   GeckoBrowserElement,
@@ -36,11 +32,7 @@ interface CanvasFrameProps {
   hasSelection: boolean;
   isAudible: boolean;
   isBookmarked: boolean;
-  isDarkForced: boolean;
-  extensions: BrowserExtensionInfo[];
-  enabledExtensionCount: number;
-  activeExtPopupId: string | null;
-  isExtMenuOpen?: boolean;
+  isMenuOpen?: boolean;
   splitSlot?: { index: number; count: number } | null;
   isDomFullscreen?: boolean;
   isPrivate?: boolean;
@@ -58,16 +50,8 @@ interface CanvasFrameProps {
   onResize: (id: string, x: number, y: number, width: number, height: number) => void;
   onNavigate: (id: string, rawInput: string) => void;
   onAction: (id: string, action: 'back' | 'forward' | 'reload') => void;
-  onToggleExtensionPopup: (
-    node: CanvasFrameNode,
-    ext: BrowserExtensionInfo,
-    anchorRect: DOMRect
-  ) => void;
-  onToggleExtensionsMenu: (node: CanvasFrameNode, anchorRect: DOMRect) => void;
-  onToggleMute: (node: CanvasFrameNode) => void;
-  onToggleDark: (node: CanvasFrameNode) => void;
+  onToggleFrameMenu: (node: CanvasFrameNode, anchorRect: DOMRect) => void;
   onBookmarkClick: (node: CanvasFrameNode) => void;
-  onSendToPhone: (node: CanvasFrameNode) => void;
   onBranch: (node: CanvasFrameNode) => void;
   onToggleFullscreen: (id: string) => void;
   onZoomFitToggle: (node: CanvasFrameNode) => void;
@@ -85,11 +69,7 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
   hasSelection,
   isAudible,
   isBookmarked,
-  isDarkForced,
-  extensions,
-  enabledExtensionCount,
-  activeExtPopupId,
-  isExtMenuOpen = false,
+  isMenuOpen = false,
   splitSlot,
   isDomFullscreen = false,
   isPrivate = false,
@@ -107,12 +87,8 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
   onResize,
   onNavigate,
   onAction,
-  onToggleExtensionPopup,
-  onToggleExtensionsMenu,
-  onToggleMute,
-  onToggleDark,
+  onToggleFrameMenu,
   onBookmarkClick,
-  onSendToPhone,
   onBranch,
   onToggleFullscreen,
   onZoomFitToggle,
@@ -484,44 +460,6 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
 
         <div className="frame-drag-spacer" title="Drag to move frame" />
 
-        <div className="frame-ext-group">
-          {extensions.map((ext) => (
-            <button
-              key={ext.id}
-              className={`frame-btn frame-ext-btn ${
-                activeExtPopupId === ext.id ? 'ext-active' : ''
-              }`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleExtensionPopup(node, ext, e.currentTarget.getBoundingClientRect());
-              }}
-              title={`${ext.name} (this frame)`}
-            >
-              {ext.iconDataUrl ? (
-                <img src={ext.iconDataUrl} alt={ext.name} className="frame-ext-icon" />
-              ) : (
-                <Puzzle size={14} />
-              )}
-            </button>
-          ))}
-          <button
-            className={`frame-btn frame-ext-btn frame-ext-menu-btn ${
-              isExtMenuOpen ? 'ext-active' : ''
-            }`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleExtensionsMenu(node, e.currentTarget.getBoundingClientRect());
-            }}
-            title={
-              enabledExtensionCount > 0
-                ? `Extensions for ${host} (${enabledExtensionCount})`
-                : `Extensions for ${host}`
-            }
-          >
-            <Puzzle size={14} />
-          </button>
-        </div>
-
         <div className="frame-right-btns">
           <button
             className={`frame-btn ${isBookmarked ? 'star-active' : ''}`}
@@ -529,29 +467,6 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
             title={isBookmarked ? 'Edit Bookmark' : 'Bookmark Frame'}
           >
             <Star size={16} fill={isBookmarked ? 'currentColor' : 'none'} />
-          </button>
-          <button
-            className={`frame-btn ${
-              node.muted ? 'muted-active' : isAudible ? 'audible-active' : ''
-            }`}
-            onClick={() => onToggleMute(node)}
-            title={node.muted ? 'Unmute Frame' : 'Mute Frame'}
-          >
-            {node.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-          </button>
-          <button
-            className={`frame-btn ${isDarkForced ? 'dark-active' : ''}`}
-            onClick={() => onToggleDark(node)}
-            title="Toggle vector-sharp Dark Mode on this site"
-          >
-            <Moon size={15} />
-          </button>
-          <button
-            className="frame-btn"
-            onClick={() => onSendToPhone(node)}
-            title="Send frame to Android phone"
-          >
-            <Smartphone size={15} />
           </button>
           <button
             className="frame-btn"
@@ -570,6 +485,16 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
             }
           >
             {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>
+          <button
+            className={`frame-btn ${isMenuOpen ? 'ext-active' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFrameMenu(node, e.currentTarget.getBoundingClientRect());
+            }}
+            title="Frame Menu (Mute, Dark Mode, Send to Phone, Downloads, Extensions)"
+          >
+            <Menu size={16} />
           </button>
           <button
             className="frame-btn danger"
