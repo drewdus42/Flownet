@@ -2,7 +2,9 @@ import { HotkeyMap, RemappableAction } from '../types';
 
 export const DEFAULT_HOTKEYS: HotkeyMap = {
   'command-palette': 'Ctrl+Shift+Space',
-  'toggle-frame-zoom': 'Ctrl+Shift+Z',
+  'undo': 'Ctrl+Z',
+  'redo': 'Ctrl+Y',
+  'toggle-frame-zoom': 'Alt+Z',
   'toggle-focus': 'Ctrl+F',
   'focus-url': 'Ctrl+L',
   'bookmarks-vault': 'Ctrl+B',
@@ -25,6 +27,16 @@ export const HOTKEY_METADATA: HotkeyMeta[] = [
     action: 'command-palette',
     label: 'Open Search / New Frame',
     description: 'Open URL launcher, search web, or jump to an open frame',
+  },
+  {
+    action: 'undo',
+    label: 'Undo Canvas Action',
+    description: 'Undo closing/opening/moving/resizing frames, tidy layout, canvas moves, or bookmarks',
+  },
+  {
+    action: 'redo',
+    label: 'Redo Canvas Action',
+    description: 'Redo the last undone canvas or browser action (Ctrl+Y or Ctrl+Shift+Z)',
   },
   {
     action: 'toggle-frame-zoom',

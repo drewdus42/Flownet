@@ -10,15 +10,19 @@ import {
   Minimize2,
   RotateCw,
   Star,
+  Unlink2,
   X,
+  Zap,
 } from 'lucide-react';
 import { CanvasFrameNode } from '../types';
 import { MIN_CARD_HEIGHT, MIN_CARD_WIDTH } from '../utils/geometry';
 import {
   GeckoBrowserElement,
+  getFrameBitmap,
   PRIVATE_USER_CONTEXT_ID,
   registerGeckoBrowser,
   setFrameActive,
+  showFrameHeaderContextMenu,
   unregisterGeckoBrowser,
 } from '../utils/nativeBridge';
 import { getDisplayHost, getFallbackFavicon } from '../utils/url';
@@ -28,6 +32,8 @@ interface CanvasFrameProps {
   preview?: string;
   zoom: number;
   isSelected: boolean;
+  isZoomFocused?: boolean;
+  isInSavedSplit?: boolean;
   isInLineage: boolean;
   hasSelection: boolean;
   isAudible: boolean;
@@ -37,16 +43,23 @@ interface CanvasFrameProps {
   isDomFullscreen?: boolean;
   isPrivate?: boolean;
   isActive?: boolean;
+  isPaused?: boolean;
+  canvasComposited?: boolean;
+  deferMount?: boolean;
+  hasBitmap?: boolean;
+  snapshot?: string;
   isHidden?: boolean;
   pageZoomHud?: { pct: number; fading: boolean } | null;
   onResetPageZoom?: (id: string) => void;
+  onToggleKeepAlive?: (id: string) => void;
   onHoverChange?: (id: string, hovered: boolean) => void;
   onSelect: (id: string) => void;
-  onMove: (id: string, x: number, y: number) => void;
+  onMove: (id: string, x: number, y: number, ignoreSnap?: boolean) => void;
   onDragStart?: (id: string) => void;
   onDragPointerMove?: (id: string, clientX: number, clientY: number) => void;
   onDragEnd?: (id: string, clientX: number, clientY: number) => void;
   onFaviconDragStart?: (node: CanvasFrameNode, clientX: number, clientY: number) => void;
+  onResizeStart?: (id: string) => void;
   onResize: (id: string, x: number, y: number, width: number, height: number) => void;
   onNavigate: (id: string, rawInput: string) => void;
   onAction: (id: string, action: 'back' | 'forward' | 'reload') => void;
@@ -54,17 +67,20 @@ interface CanvasFrameProps {
   onBookmarkClick: (node: CanvasFrameNode) => void;
   onBranch: (node: CanvasFrameNode) => void;
   onToggleFullscreen: (id: string) => void;
+  onRemoveFromSplit?: (id: string) => void;
   onZoomFitToggle: (node: CanvasFrameNode) => void;
   onClose: (id: string) => void;
 }
 
 type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
-export const CanvasFrame: React.FC<CanvasFrameProps> = ({
+export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   node,
   preview,
   zoom,
   isSelected,
+  isZoomFocused = false,
+  isInSavedSplit = false,
   isInLineage,
   hasSelection,
   isAudible,
@@ -74,9 +90,15 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
   isDomFullscreen = false,
   isPrivate = false,
   isActive = true,
+  isPaused = false,
+  canvasComposited = false,
+  deferMount = false,
+  hasBitmap = false,
+  snapshot,
   isHidden = false,
   pageZoomHud = null,
   onResetPageZoom,
+  onToggleKeepAlive,
   onHoverChange,
   onSelect,
   onMove,
@@ -84,6 +106,7 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
   onDragPointerMove,
   onDragEnd,
   onFaviconDragStart,
+  onResizeStart,
   onResize,
   onNavigate,
   onAction,
@@ -91,21 +114,36 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
   onBookmarkClick,
   onBranch,
   onToggleFullscreen,
+  onRemoveFromSplit,
   onZoomFitToggle,
   onClose,
 }) => {
   const [urlDraft, setUrlDraft] = useState(node.url);
   const [editingUrl, setEditingUrl] = useState(false);
+  const [browserMounted, setBrowserMounted] = useState(!deferMount);
+  const mountedAtRef = useRef<number>(deferMount ? 0 : performance.now());
+  const [veilVisible, setVeilVisible] = useState(false);
+  const veilTimerRef = useRef<number | null>(null);
+  const veilCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
 
   const favicon = node.favicon || getFallbackFavicon(node.url);
   const host = getDisplayHost(node.url);
   const isFullscreen = Boolean(splitSlot);
+  const isInSplitView = Boolean(splitSlot && splitSlot.count > 1);
+  const showFullHeader = isFullscreen || isZoomFocused;
   const isImageFrame = node.kind === 'image';
   const isExtensionFrame = !isImageFrame && /^(chrome-extension|extension):\/\//i.test(node.url);
 
+  // Lazily mount the live <xul:browser> the first time the frame is actually woken up
   useEffect(() => {
-    if (isImageFrame) return;
+    if (!deferMount && !browserMounted) {
+      setBrowserMounted(true);
+    }
+  }, [deferMount, browserMounted]);
+
+  useEffect(() => {
+    if (isImageFrame || !browserMounted) return;
     const container = surfaceRef.current;
     if (!container) return;
     const XUL_NS = 'http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul';
@@ -121,19 +159,63 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
     }
     browser.setAttribute('flex', '1');
     container.appendChild(browser);
+    mountedAtRef.current = performance.now();
     registerGeckoBrowser(node.id, browser, node.url, node.muted, isActive);
     return () => {
       unregisterGeckoBrowser(node.id, browser);
       browser.remove();
     };
-    // Mount once per frame node id
+    // Mount once per frame node id when browserMounted flips true
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [node.id, isImageFrame]);
+  }, [node.id, isImageFrame, browserMounted]);
 
   useEffect(() => {
+    if (isImageFrame || !browserMounted) return;
+    setFrameActive(node.id, isActive, false);
+  }, [node.id, isImageFrame, browserMounted, isActive]);
+
+  // Anti-flash veil: keep crisp 1x GPU bitmap visible briefly while Gecko composites the unfrozen layer
+  // (~80ms for pre-warmed frozen frames already in RAM; ~650ms only if cold-booting on demand)
+  useEffect(() => {
     if (isImageFrame) return;
-    setFrameActive(node.id, isActive);
-  }, [node.id, isImageFrame, isActive]);
+    if (veilTimerRef.current !== null) {
+      window.clearTimeout(veilTimerRef.current);
+      veilTimerRef.current = null;
+    }
+    if (isPaused && (hasBitmap || snapshot)) {
+      setVeilVisible(true);
+    } else if (veilVisible) {
+      const isAlreadyWarm =
+        browserMounted && mountedAtRef.current > 0 && performance.now() - mountedAtRef.current > 1000;
+      const revealMs = isAlreadyWarm ? 80 : 650;
+      veilTimerRef.current = window.setTimeout(() => {
+        veilTimerRef.current = null;
+        setVeilVisible(false);
+      }, revealMs);
+    }
+    return () => {
+      if (veilTimerRef.current !== null) {
+        window.clearTimeout(veilTimerRef.current);
+        veilTimerRef.current = null;
+      }
+    };
+  }, [isImageFrame, isPaused, hasBitmap, snapshot, veilVisible, browserMounted]);
+
+  // Blit GPU ImageBitmap onto the temporary anti-flash wake-up veil canvas (zero JPEG decode)
+  useEffect(() => {
+    if (!veilVisible || canvasComposited || preview) return;
+    const c = veilCanvasRef.current;
+    const bmp = getFrameBitmap(node.id);
+    if (!c || !bmp || bmp.width <= 0 || bmp.height <= 0) return;
+    if (c.width !== bmp.width || c.height !== bmp.height) {
+      c.width = bmp.width;
+      c.height = bmp.height;
+    }
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(bmp, 0, 0);
+    }
+  }, [veilVisible, canvasComposited, preview, node.id, hasBitmap]);
 
   useEffect(() => {
     if (!editingUrl) setUrlDraft(node.url);
@@ -151,29 +233,66 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
     const startY = e.clientY;
     const origX = node.x;
     const origY = node.y;
+    let rafId: number | null = null;
+    let latestClientX = startX;
+    let latestClientY = startY;
+    let latestAltKey = e.altKey;
+
+    const flushMove = () => {
+      rafId = null;
+      const dx = (latestClientX - startX) / zoom;
+      const dy = (latestClientY - startY) / zoom;
+      onMove(node.id, Math.round(origX + dx), Math.round(origY + dy), latestAltKey);
+      onDragPointerMove?.(node.id, latestClientX, latestClientY);
+    };
 
     const onMoveEv = (ev: PointerEvent) => {
-      const dx = (ev.clientX - startX) / zoom;
-      const dy = (ev.clientY - startY) / zoom;
-      onMove(node.id, Math.round(origX + dx), Math.round(origY + dy));
-      onDragPointerMove?.(node.id, ev.clientX, ev.clientY);
+      latestClientX = ev.clientX;
+      latestClientY = ev.clientY;
+      latestAltKey = ev.altKey;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushMove);
+      }
+    };
+
+    const onKeyToggle = (ev: KeyboardEvent) => {
+      if (ev.key === 'Alt') {
+        latestAltKey = ev.altKey;
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(flushMove);
+        }
+      }
     };
 
     const onUpEv = (ev: PointerEvent) => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+        latestClientX = ev.clientX;
+        latestClientY = ev.clientY;
+        latestAltKey = ev.altKey;
+        flushMove();
+      }
       window.removeEventListener('pointermove', onMoveEv);
       window.removeEventListener('pointerup', onUpEv);
+      window.removeEventListener('keydown', onKeyToggle, true);
+      window.removeEventListener('keyup', onKeyToggle, true);
       onDragEnd?.(node.id, ev.clientX, ev.clientY);
     };
 
     window.addEventListener('pointermove', onMoveEv);
     window.addEventListener('pointerup', onUpEv);
+    window.addEventListener('keydown', onKeyToggle, true);
+    window.addEventListener('keyup', onKeyToggle, true);
   };
 
   const handleResizePointerDown = (dir: ResizeDir) => (e: React.PointerEvent) => {
     if (e.button !== 0 || isFullscreen) return;
+    if (zoom < 0.35 && !isSelected) return;
     e.preventDefault();
     e.stopPropagation();
     onSelect(node.id);
+    onResizeStart?.(node.id);
 
     const startX = e.clientX;
     const startY = e.clientY;
@@ -184,8 +303,13 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
     const aspect = origW / Math.max(1, origH);
     const minW = isImageFrame ? 120 : MIN_CARD_WIDTH;
     const minH = isImageFrame ? 100 : MIN_CARD_HEIGHT;
+    let rafId: number | null = null;
+    let latestEv: PointerEvent | null = null;
 
-    const onMoveEv = (ev: PointerEvent) => {
+    const flushResize = () => {
+      rafId = null;
+      const ev = latestEv;
+      if (!ev) return;
       const dx = (ev.clientX - startX) / zoom;
       const dy = (ev.clientY - startY) / zoom;
 
@@ -239,7 +363,19 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
       );
     };
 
+    const onMoveEv = (ev: PointerEvent) => {
+      latestEv = ev;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushResize);
+      }
+    };
+
     const onUpEv = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+        flushResize();
+      }
       window.removeEventListener('pointermove', onMoveEv);
       window.removeEventListener('pointerup', onUpEv);
     };
@@ -249,8 +385,9 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
   };
 
   const handleContextMenu = (e: React.MouseEvent) => {
-    // Never preventDefault on <browser> inside .frame-surface, or Gecko won't forward contextmenu to the page!
-    if ((e.target as HTMLElement)?.closest?.('.frame-surface')) {
+    // Never preventDefault on a live <browser> inside .frame-surface, or Gecko won't forward contextmenu to the page!
+    // If the frame is paused (snapshot overlay) or the click is on the header, open Flownet's frame context menu.
+    if ((e.target as HTMLElement)?.closest?.('.frame-surface') && !isPaused) {
       e.stopPropagation();
       return;
     }
@@ -258,6 +395,7 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
     e.stopPropagation();
     if (!e.ctrlKey) {
       onSelect(node.id);
+      showFrameHeaderContextMenu(node.id, e.clientX, e.clientY);
     }
   };
 
@@ -304,12 +442,21 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
       } ${
         isDomFullscreen ? 'dom-fullscreen' : ''
       } ${isSelected ? 'selected' : ''} ${
+        !isFullscreen && isInSavedSplit ? 'in-saved-split' : ''
+      } ${
         isFullscreen ? 'fullscreen' : ''
-      } ${isHidden ? 'frame-hidden' : ''} ${isAudible && !node.muted ? 'audible' : ''}`}
+      } ${isHidden ? 'frame-hidden' : ''} ${
+        isPaused && (hasBitmap || snapshot) ? 'paused-frame' : ''
+      } ${canvasComposited ? 'canvas-composited' : ''} ${
+        isAudible && !node.muted ? 'audible' : ''
+      }`}
       style={frameStyle}
       onPointerDown={(e) => {
+        if (e.button === 1) return;
         e.stopPropagation();
-        onSelect(node.id);
+        if (e.button === 0 && (e.buttons & 2) === 0) {
+          onSelect(node.id);
+        }
       }}
       onMouseEnter={() => onHoverChange?.(node.id, true)}
       onMouseLeave={() => onHoverChange?.(node.id, false)}
@@ -374,6 +521,57 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
             <X size={16} />
           </button>
         </div>
+      ) : !showFullHeader ? (
+      <div
+        className="frame-header minimal-drag-header"
+        onPointerDown={handleHeaderPointerDown}
+        title={node.title || host}
+      >
+        <div
+          className="frame-favicon frame-favicon-draggable"
+          title="Drag favicon to right bookmark bar to save on this canvas"
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            e.preventDefault();
+            onSelect(node.id);
+            onFaviconDragStart?.(node, e.clientX, e.clientY);
+          }}
+        >
+          {favicon ? <img src={favicon} alt="" draggable={false} /> : <Globe size={16} />}
+        </div>
+        {isPrivate && (
+          <span
+            className="private-frame-badge"
+            title="Private Frame — isolated cookies, no history, no saved logins"
+          >
+            <EyeOff size={12} />
+          </span>
+        )}
+        {node.keepAlive && (
+          <button
+            type="button"
+            className="keep-alive-badge"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleKeepAlive?.(node.id);
+            }}
+            title="Keep Frame Alive enabled — click to allow pausing when zoomed out"
+          >
+            <Zap size={12} />
+          </button>
+        )}
+        <div className="frame-minimal-drag-handle" title="Drag to move frame">
+          <span className="frame-minimal-drag-pill" aria-hidden="true" />
+        </div>
+        <button
+          className="frame-btn danger"
+          onClick={() => onClose(node.id)}
+          title="Close Frame"
+        >
+          <X size={17} />
+        </button>
+      </div>
       ) : (
       <div className="frame-header" onPointerDown={handleHeaderPointerDown}>
         <div className="frame-nav-btns">
@@ -406,6 +604,20 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
               <EyeOff size={13} />
               <span>Private</span>
             </span>
+          )}
+          {node.keepAlive && (
+            <button
+              type="button"
+              className="keep-alive-badge"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleKeepAlive?.(node.id);
+              }}
+              title="Keep Frame Alive enabled — click to allow pausing when zoomed out"
+            >
+              <Zap size={12} />
+              <span>Alive</span>
+            </button>
           )}
         </div>
 
@@ -458,7 +670,9 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
           )}
         </form>
 
-        <div className="frame-drag-spacer" title="Drag to move frame" />
+        {!isInSplitView && (
+          <div className="frame-drag-spacer" title="Drag to move frame" />
+        )}
 
         <div className="frame-right-btns">
           <button
@@ -475,6 +689,15 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
           >
             <GitBranchPlus size={16} />
           </button>
+          {isInSplitView && (
+            <button
+              className="frame-btn danger"
+              onClick={() => onRemoveFromSplit?.(node.id)}
+              title="Remove from Split View"
+            >
+              <Unlink2 size={16} />
+            </button>
+          )}
           <button
             className="frame-btn"
             onClick={() => onToggleFullscreen(node.id)}
@@ -509,8 +732,26 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
 
       {/* Live Gecko <browser> surface */}
       <div className="frame-surface" ref={surfaceRef}>
-        {preview && (
-          <img src={preview} alt="" className="frame-preview-img" draggable={false} />
+        {!canvasComposited && preview && (
+          <img
+            src={preview}
+            alt=""
+            className="frame-preview-img"
+            decoding="async"
+            draggable={false}
+          />
+        )}
+        {!canvasComposited && !preview && veilVisible && hasBitmap && (
+          <canvas ref={veilCanvasRef} className="frame-preview-img" aria-hidden="true" />
+        )}
+        {!canvasComposited && !preview && veilVisible && !hasBitmap && snapshot && (
+          <img
+            src={snapshot}
+            alt=""
+            className="frame-preview-img"
+            decoding="async"
+            draggable={false}
+          />
         )}
         {pageZoomHud && pageZoomHud.pct !== 100 && (
           <button
@@ -540,4 +781,29 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
         ))}
     </div>
   );
-};
+}, (prev, next) =>
+  prev.node === next.node &&
+  prev.preview === next.preview &&
+  prev.snapshot === next.snapshot &&
+  prev.zoom === next.zoom &&
+  prev.isSelected === next.isSelected &&
+  prev.isZoomFocused === next.isZoomFocused &&
+  prev.isInSavedSplit === next.isInSavedSplit &&
+  prev.isInLineage === next.isInLineage &&
+  prev.hasSelection === next.hasSelection &&
+  prev.isAudible === next.isAudible &&
+  prev.isBookmarked === next.isBookmarked &&
+  prev.isMenuOpen === next.isMenuOpen &&
+  prev.isDomFullscreen === next.isDomFullscreen &&
+  prev.isPrivate === next.isPrivate &&
+  prev.isActive === next.isActive &&
+  prev.isPaused === next.isPaused &&
+  prev.canvasComposited === next.canvasComposited &&
+  prev.deferMount === next.deferMount &&
+  prev.hasBitmap === next.hasBitmap &&
+  prev.isHidden === next.isHidden &&
+  prev.splitSlot?.index === next.splitSlot?.index &&
+  prev.splitSlot?.count === next.splitSlot?.count &&
+  prev.pageZoomHud?.pct === next.pageZoomHud?.pct &&
+  prev.pageZoomHud?.fading === next.pageZoomHud?.fading
+);

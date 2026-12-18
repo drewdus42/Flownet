@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
-  Columns2,
   Copy,
   Download,
   EyeOff,
@@ -27,6 +26,8 @@ import { BookmarksModal } from './components/BookmarksModal';
 import { CanvasBookmarkDock } from './components/CanvasBookmarkDock';
 import { CanvasFrame } from './components/CanvasFrame';
 import { CanvasMinimap } from './components/CanvasMinimap';
+import { CanvasOverviewHandle, CanvasOverviewLayer } from './components/CanvasOverviewLayer';
+import { CanvasSwitcher } from './components/CanvasSwitcher';
 import { DownloadsModal } from './components/DownloadsModal';
 import { ExtensionsModal } from './components/ExtensionsModal';
 import { FaviconDock } from './components/FaviconDock';
@@ -35,6 +36,7 @@ import { PasswordsModal } from './components/PasswordsModal';
 import { ProvenanceArrows } from './components/ProvenanceArrows';
 import { SettingsModal } from './components/SettingsModal';
 import { SyncModal } from './components/SyncModal';
+import { UpdateModal } from './components/UpdateModal';
 import { WorkspacePill } from './components/WorkspacePill';
 import { createInitialState, WORKSPACE_THEMES } from './data/defaultState';
 import {
@@ -55,6 +57,8 @@ import { FORCE_DARK_SITE_CSS } from './utils/darkModeCss';
 import {
   clampZoom,
   computeChildSpawnPosition,
+  computeChildSpawnWithTreeShift,
+  computeEdgePath,
   computeFitCamera,
   computeLineage,
   computeNewFrameDimensions,
@@ -68,6 +72,7 @@ import {
 import { DEFAULT_HOTKEYS, matchHotkeyEvent } from './utils/hotkeys';
 import {
   adjustFramePageZoom,
+  captureFrameBitmapOnly,
   captureFramePreview,
   clearPrivateBrowsingData,
   closeExtensionPopup,
@@ -78,7 +83,10 @@ import {
   ExtensionInstallStatusPayload,
   focusFrameWebview,
   frameAction,
+  getFrameBitmap,
+  getFramePreviewFromBitmap,
   getWindowState,
+  isGeckoBrowserMounted,
   listBrowserExtensions,
   listenFrameEvents,
   loadHistoryFile,
@@ -87,6 +95,7 @@ import {
   navigateFrame,
   openExtensionPopup,
   pollFramesAudio,
+  preloadDiskThumbnails,
   resetFramePageZoom,
   saveHistoryFile,
   savePersistedStateFile,
@@ -95,7 +104,10 @@ import {
   setFrameDarkMode,
   setFrameMuted,
   setGlobalPageZoom,
+  setWindowBackdropMaterial,
+  showSelectionContextMenu,
   spawnFrameWebview,
+  startNativeDownload,
   subscribeDownloads,
   syncFrameBounds,
   verifyWindowsPasskey,
@@ -105,6 +117,7 @@ import {
   windowToggleMaximize,
 } from './utils/nativeBridge';
 import { DesktopPeerStatus, DesktopPeerSyncManager } from './utils/peerSync';
+import { checkForUpdates, UpdateCheckResult } from './utils/updater';
 import { getDisplayHost, getFallbackFavicon, normalizeUserInputToUrl } from './utils/url';
 
 export const App: React.FC = () => {
@@ -115,8 +128,15 @@ export const App: React.FC = () => {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [audibleMap, setAudibleMap] = useState<Record<string, boolean>>({});
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
+  const [snapshotVersion, setSnapshotVersion] = useState(0);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [glideFrozenCompositedIds, setGlideFrozenCompositedIds] = useState<Set<string> | null>(
+    null
+  );
+  const [warmingNodeIds, setWarmingNodeIds] = useState<Record<string, boolean>>({});
+  const [bgBootedIds, setBgBootedIds] = useState<Record<string, boolean>>({});
+  const [bgWarmingActiveIds, setBgWarmingActiveIds] = useState<Record<string, boolean>>({});
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [selectionBox, setSelectionBox] = useState<{
     x: number;
@@ -136,6 +156,7 @@ export const App: React.FC = () => {
   const hoveredNodeIdRef = useRef<string | null>(null);
   const lastFourFingerAtRef = useRef<number>(0);
   const [carouselOpen, setCarouselOpen] = useState(false);
+  const [canvasSwitcherOpen, setCanvasSwitcherOpen] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
 
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
@@ -153,7 +174,16 @@ export const App: React.FC = () => {
   const [paletteQuery, setPaletteQuery] = useState('');
   const [palettePrivate, setPalettePrivate] = useState(false);
   const [paletteSuggestions, setPaletteSuggestions] = useState<
-    Array<{ label: string; value: string; sub?: string; kind: 'search' | 'site' }>
+    Array<{
+      label: string;
+      value: string;
+      sub?: string;
+      kind: 'frame' | 'search' | 'site';
+      nodeId?: string;
+      workspaceId?: string;
+      favicon?: string;
+      badge?: string;
+    }>
   >([]);
   const [paletteActiveIdx, setPaletteActiveIdx] = useState(-1);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
@@ -186,9 +216,56 @@ export const App: React.FC = () => {
   const [pendingSaveCred, setPendingSaveCred] = useState<CredentialDetectedPayload | null>(null);
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [mountedWorkspaceIds, setMountedWorkspaceIds] = useState<string[]>([]);
 
   const viewportRef = useRef<HTMLDivElement>(null);
+  const activeWorldRef = useRef<HTMLDivElement | null>(null);
+  const overviewLayerRef = useRef<CanvasOverviewHandle | null>(null);
+  const isDirectCameraActiveRef = useRef(false);
+  const navSettleTimerRef = useRef<number | null>(null);
+  const latestCompositedSetRef = useRef<Set<string>>(new Set());
+  const thumbnailsRef = useRef<Record<string, string>>({});
+  const snapshotQueueRef = useRef<Set<string>>(new Set());
+  const snapshotWorkerRunningRef = useRef(false);
+  const bgWarmWaitersRef = useRef<Map<string, () => void>>(new Map());
+  const bgWarmActiveSetRef = useRef<Set<string>>(new Set());
+  const prevSelectedNodeRef = useRef<string | null>(null);
+  const undoStackRef = useRef<
+    Array<{
+      label: string;
+      activeWorkspaceId: string;
+      workspaces: Workspace[];
+      bookmarks: FlownetState['bookmarks'];
+      bookmarkFolders: string[];
+    }>
+  >([]);
+  const redoStackRef = useRef<
+    Array<{
+      label: string;
+      activeWorkspaceId: string;
+      workspaces: Workspace[];
+      bookmarks: FlownetState['bookmarks'];
+      bookmarkFolders: string[];
+    }>
+  >([]);
+  const pendingDragUndoRef = useRef<{
+    label: string;
+    activeWorkspaceId: string;
+    workspaces: Workspace[];
+    bookmarks: FlownetState['bookmarks'];
+    bookmarkFolders: string[];
+  } | null>(null);
+  const pendingResizeUndoRef = useRef<{
+    label: string;
+    activeWorkspaceId: string;
+    workspaces: Workspace[];
+    bookmarks: FlownetState['bookmarks'];
+    bookmarkFolders: string[];
+  } | null>(null);
   const paletteInputRef = useRef<HTMLInputElement>(null);
   const spawnedIdsRef = useRef<Set<string>>(new Set());
   const lastBgRightClickRef = useRef<number>(0);
@@ -197,6 +274,38 @@ export const App: React.FC = () => {
   const workspacesRef = useRef<Workspace[]>([]);
   const selectedNodeIdsRef = useRef<string[]>([]);
   const dragGroupOriginsRef = useRef<Record<string, { x: number; y: number }> | null>(null);
+  const dragGroupElsRef = useRef<HTMLElement[]>([]);
+  const dragSnapBoundsRef = useRef<{
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+  } | null>(null);
+  const dragSnapTargetsRef = useRef<
+    Array<{
+      left: number;
+      right: number;
+      cx: number;
+      top: number;
+      bottom: number;
+      cy: number;
+    }>
+  >([]);
+  const snapGuideXRef = useRef<HTMLDivElement | null>(null);
+  const snapGuideYRef = useRef<HTMLDivElement | null>(null);
+  const dragEdgesResolvedRef = useRef(false);
+  const dragConnectedEdgesRef = useRef<
+    Array<{
+      fromBase: { x: number; y: number; width: number; height: number };
+      toBase: { x: number; y: number; width: number; height: number };
+      moveFrom: boolean;
+      moveTo: boolean;
+      paths: SVGPathElement[];
+      dot: SVGCircleElement | null;
+    }>
+  >([]);
+  const dragLastDeltaRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const lastDropCheckAtRef = useRef<number>(0);
   const createFrameRef = useRef<
     (
       rawUrl: string,
@@ -212,6 +321,17 @@ export const App: React.FC = () => {
       isPrivate?: boolean;
     }) => void
   >(() => {});
+  const moveFramesToWorkspaceRef = useRef<
+    (payload: {
+      nodeIds: string[];
+      workspaceId?: string;
+      createNewCanvas?: boolean;
+      isPrivate?: boolean;
+      rootId?: string;
+      label?: string;
+    }) => void
+  >(() => {});
+  const deleteFramesRef = useRef<(nodeIds: string[]) => void>(() => {});
   const cameraTweenRef = useRef<number | null>(null);
   const zoomFitToggleRef = useRef<(node: CanvasFrameNode) => void>(() => {});
   const frameShortcutRef = useRef<(id: string, shortcut: string) => void>(() => {});
@@ -274,7 +394,72 @@ export const App: React.FC = () => {
     extensionsOpen ||
     syncOpen ||
     settingsOpen ||
-    carouselOpen;
+    updateModalOpen ||
+    carouselOpen ||
+    canvasSwitcherOpen;
+
+  // Sync native Windows 11 Mica/Acrylic & Linux/macOS compositor glass backdrop live
+  useEffect(() => {
+    const mode = state.background.mode;
+    const style =
+      mode === 'mica' ? state.background.micaStyle || 'acrylic' : 'none';
+    setWindowBackdropMaterial(style);
+  }, [state.background.mode, state.background.micaStyle]);
+
+  // Silent background check for GitHub Releases updates on startup
+  const runUpdateCheck = useCallback(async (openPromptOnAvailable: boolean, manual = false) => {
+    setCheckingUpdates(true);
+    try {
+      const res = await checkForUpdates();
+      setUpdateResult(res);
+      if (res.status === 'update-available') {
+        const skipped = stateRef.current.dismissedUpdateVersion;
+        if (openPromptOnAvailable && (manual || skipped !== res.latestVersion)) {
+          setUpdateModalOpen(true);
+        }
+      }
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const timer = window.setTimeout(() => {
+      void runUpdateCheck(true, false);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [hydrated, runUpdateCheck]);
+
+  const handleDownloadUpdate = useCallback(
+    async (update: UpdateCheckResult) => {
+      if (!update.downloadUrl) {
+        setUpdateModalOpen(false);
+        setSettingsOpen(false);
+        createFrameRef.current(update.releaseUrl, undefined, { zoomFit: true, animateZoom: true });
+        return;
+      }
+      setDownloadingUpdate(true);
+      try {
+        const started = await startNativeDownload(update.downloadUrl, update.downloadFileName);
+        setUpdateModalOpen(false);
+        if (started) {
+          setDownloadsOpen(true);
+          setExtToast({
+            status: 'installed',
+            message: `Downloading ${update.downloadFileName || `Flownet v${update.latestVersion}`}...`,
+          });
+          if (extToastTimerRef.current) window.clearTimeout(extToastTimerRef.current);
+          extToastTimerRef.current = window.setTimeout(() => setExtToast(null), 4000);
+        } else {
+          createFrameRef.current(update.releaseUrl, undefined, { zoomFit: true, animateZoom: true });
+        }
+      } finally {
+        setDownloadingUpdate(false);
+      }
+    },
+    []
+  );
 
   // Hydrate state & vault from disk
   useEffect(() => {
@@ -290,6 +475,9 @@ export const App: React.FC = () => {
             if (!parsed.hotkeysMigratedV2 && mergedHotkeys['command-palette'] === 'Shift+S') {
               mergedHotkeys['command-palette'] = DEFAULT_HOTKEYS['command-palette'];
             }
+            if (mergedHotkeys['toggle-frame-zoom'] === 'Ctrl+Shift+Z') {
+              mergedHotkeys['toggle-frame-zoom'] = DEFAULT_HOTKEYS['toggle-frame-zoom'];
+            }
             setState({
               ...base,
               ...parsed,
@@ -302,6 +490,25 @@ export const App: React.FC = () => {
                   ? parsed.bookmarkFolders
                   : base.bookmarkFolders,
             });
+            // Preload persisted disk thumbnails into GPU ImageBitmaps BEFORE first frame render
+            // so cold launches with 20+ frames start at instant full FPS with lazy browser booting!
+            const nonPrivateWebIds: string[] = [];
+            for (const ws of parsed.workspaces) {
+              if (ws.isPrivate) continue;
+              for (const n of ws.nodes || []) {
+                if (n.kind !== 'image' && !n.isPrivate) {
+                  nonPrivateWebIds.push(n.id);
+                }
+              }
+            }
+            if (nonPrivateWebIds.length > 0) {
+              const preloaded = await preloadDiskThumbnails(nonPrivateWebIds);
+              if (!cancelled && Object.keys(preloaded).length > 0) {
+                Object.assign(thumbnailsRef.current, preloaded);
+                setThumbnails((prev) => ({ ...prev, ...preloaded }));
+                setSnapshotVersion((v) => v + 1);
+              }
+            }
           }
         }
       } catch {
@@ -482,41 +689,232 @@ export const App: React.FC = () => {
   useEffect(() => {
     const timer = window.setInterval(async () => {
       const map = await pollFramesAudio();
-      setAudibleMap(map);
-    }, 800);
+      setAudibleMap((prev) => {
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(map);
+        if (prevKeys.length !== nextKeys.length) return map;
+        for (const k of nextKeys) {
+          if (prev[k] !== map[k]) return map;
+        }
+        return prev;
+      });
+    }, 1200);
     return () => window.clearInterval(timer);
   }, []);
 
   const refreshThumbnail = useCallback(async (id: string) => {
     const img = await captureFramePreview(id);
     if (img) {
+      thumbnailsRef.current[id] = img;
       setThumbnails((prev) => (prev[id] === img ? prev : { ...prev, [id]: img }));
     }
   }, []);
 
-  const refreshAllThumbnails = useCallback(async () => {
-    for (const n of activeNodesRef.current) {
-      if (!spawnedIdsRef.current.has(n.id)) continue;
-      const img = await captureFramePreview(n.id);
-      if (img) {
-        setThumbnails((prev) => (prev[n.id] === img ? prev : { ...prev, [n.id]: img }));
+  // Parallel multithreaded GPU hibernation queue across Gecko's out-of-process browser workers
+  // (batches of 8 via Promise.all, zero JPEG encoding, single batched React commit!)
+  const drainSnapshotQueue = useCallback(async () => {
+    if (snapshotWorkerRunningRef.current) return;
+    snapshotWorkerRunningRef.current = true;
+    let capturedAny = false;
+    try {
+      while (snapshotQueueRef.current.size > 0) {
+        if (isDirectCameraActiveRef.current) {
+          await new Promise((r) => window.setTimeout(r, 200));
+          continue;
+        }
+        const batch: string[] = [];
+        for (const id of snapshotQueueRef.current) {
+          batch.push(id);
+          snapshotQueueRef.current.delete(id);
+          if (batch.length >= 8) break;
+        }
+        const validIds = batch.filter((id) =>
+          activeNodesRef.current.some((n) => n.id === id && n.kind !== 'image')
+        );
+        if (validIds.length === 0) continue;
+
+        const curWs = stateRef.current.workspaces.find(
+          (w) => w.id === stateRef.current.activeWorkspaceId
+        );
+        const results = await Promise.all(
+          validIds.map((id) => {
+            const node = activeNodesRef.current.find((n) => n.id === id);
+            const persist = !curWs?.isPrivate && !node?.isPrivate;
+            return captureFrameBitmapOnly(id, persist);
+          })
+        );
+        if (results.some(Boolean)) {
+          capturedAny = true;
+        }
       }
+      if (capturedAny) {
+        setSnapshotVersion((v) => v + 1);
+      }
+    } finally {
+      snapshotWorkerRunningRef.current = false;
     }
   }, []);
 
-  // Keep thumbnails warm in background for instant dock hover & Ctrl+Tab carousel previews
+  const queueSnapshot = useCallback(
+    (id: string, delayMs = 0) => {
+      if (delayMs > 0) {
+        window.setTimeout(() => {
+          snapshotQueueRef.current.add(id);
+          void drainSnapshotQueue();
+        }, delayMs);
+      } else {
+        snapshotQueueRef.current.add(id);
+        void drainSnapshotQueue();
+      }
+    },
+    [drainSnapshotQueue]
+  );
+
+  // Queue initial one-time parallel GPU bitmap capture for newly loaded web frames
   useEffect(() => {
     if (!hydrated || overlayBlocking) return;
-    const initial = window.setTimeout(() => void refreshAllThumbnails(), 1100);
-    const interval = window.setInterval(() => void refreshAllThumbnails(), 4000);
-    return () => {
-      window.clearTimeout(initial);
-      window.clearInterval(interval);
+    const missing = activeWorkspace.nodes.filter(
+      (n) => n.kind !== 'image' && !getFrameBitmap(n.id)
+    );
+    if (missing.length === 0) return;
+    const t = window.setTimeout(() => {
+      for (const n of missing) {
+        if (!getFrameBitmap(n.id)) {
+          snapshotQueueRef.current.add(n.id);
+        }
+      }
+      void drainSnapshotQueue();
+    }, 2200);
+    return () => window.clearTimeout(t);
+  }, [hydrated, overlayBlocking, activeWorkspace.id, activeWorkspace.nodes.length, drainSnapshotQueue]);
+
+  // Staggered background pre-warmer: gently loads unloaded web frames 2 at a time while
+  // the camera is idle, captures a crisp 1.0x GPU snapshot, and immediately freezes them
+  // (docShellIsActive = false) in RAM so zooming into any frame wakes it instantly (~80ms)
+  // without waiting for a cold network load or blurry thumbnail.
+  useEffect(() => {
+    if (!hydrated || overlayBlocking) return;
+    let cancelled = false;
+    const sleep = (ms: number) =>
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, ms);
+      });
+
+    const waitUntilCameraIdle = async () => {
+      while (!cancelled && isDirectCameraActiveRef.current) {
+        await sleep(180);
+      }
     };
-  }, [hydrated, overlayBlocking, activeWorkspace.nodes.length, refreshAllThumbnails]);
+
+    const waitForLoad = (id: string, maxMs = 2400) =>
+      new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          bgWarmWaitersRef.current.delete(id);
+          resolve();
+        };
+        bgWarmWaitersRef.current.set(id, finish);
+        window.setTimeout(finish, maxMs);
+      });
+
+    void (async () => {
+      await sleep(700);
+      if (cancelled) return;
+
+      const candidateIds = activeNodesRef.current
+        .filter((n) => n.kind !== 'image' && !isGeckoBrowserMounted(n.id))
+        .map((n) => n.id);
+      if (candidateIds.length === 0) return;
+
+      const BATCH_SIZE = 3;
+      for (let i = 0; i < candidateIds.length; i += BATCH_SIZE) {
+        if (cancelled) break;
+        await waitUntilCameraIdle();
+        if (cancelled) break;
+
+        const batch = candidateIds
+          .slice(i, i + BATCH_SIZE)
+          .filter(
+            (id) =>
+              activeNodesRef.current.some((n) => n.id === id && n.kind !== 'image') &&
+              !isGeckoBrowserMounted(id)
+          );
+        if (batch.length === 0) continue;
+
+        for (const id of batch) {
+          bgWarmActiveSetRef.current.add(id);
+        }
+        setBgBootedIds((prev) => {
+          const next = { ...prev };
+          for (const id of batch) next[id] = true;
+          return next;
+        });
+        setBgWarmingActiveIds((prev) => {
+          const next = { ...prev };
+          for (const id of batch) next[id] = true;
+          return next;
+        });
+
+        await Promise.all(batch.map((id) => waitForLoad(id, 2400)));
+        if (cancelled) break;
+        await sleep(350);
+        if (cancelled) break;
+        await waitUntilCameraIdle();
+        if (cancelled) break;
+
+        const curWs = stateRef.current.workspaces.find(
+          (w) => w.id === stateRef.current.activeWorkspaceId
+        );
+        const captured = await Promise.all(
+          batch.map((id) => {
+            const node = activeNodesRef.current.find((n) => n.id === id);
+            const persist = !curWs?.isPrivate && !node?.isPrivate;
+            return captureFrameBitmapOnly(id, persist);
+          })
+        );
+
+        // Immediately freeze the loaded frames in RAM (docShellIsActive = false)
+        for (const id of batch) {
+          bgWarmActiveSetRef.current.delete(id);
+          bgWarmWaitersRef.current.delete(id);
+        }
+        setBgWarmingActiveIds((prev) => {
+          const next = { ...prev };
+          for (const id of batch) delete next[id];
+          return next;
+        });
+        if (captured.some(Boolean)) {
+          setSnapshotVersion((v) => v + 1);
+        }
+
+        await sleep(160);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      for (const id of Array.from(bgWarmActiveSetRef.current)) {
+        bgWarmWaitersRef.current.delete(id);
+      }
+      bgWarmActiveSetRef.current.clear();
+      setBgWarmingActiveIds({});
+    };
+  }, [hydrated, overlayBlocking, activeWorkspace.id, activeWorkspace.nodes.length]);
+
+  // Capture a fresh snapshot when leaving a previously selected/interacted frame
+  useEffect(() => {
+    const prevId = prevSelectedNodeRef.current;
+    prevSelectedNodeRef.current = selectedNodeId;
+    if (prevId && prevId !== selectedNodeId) {
+      queueSnapshot(prevId, 100);
+    }
+  }, [selectedNodeId, queueSnapshot]);
 
   const openCarouselWithFreshPreviews = useCallback(async () => {
-    // Capture live preview of the currently focused/visible web frame(s) BEFORE hiding cards
+    // Capture live preview of the currently focused/visible web frame(s) BEFORE hiding cards,
+    // and ensure every other frame has a crisp preview URL backed by its 1.0x GPU bitmap.
     const webIds = activeNodesRef.current
       .filter((n) => n.kind !== 'image')
       .map((n) => n.id);
@@ -525,14 +923,23 @@ export const App: React.FC = () => {
       focusedNodeIds.length > 0
         ? focusedNodeIds.filter((id) => webIds.includes(id))
         : webIds;
+    const captureSet = new Set(toCapture);
+    const updates: Record<string, string> = {};
     await Promise.all(
-      toCapture.map(async (id) => {
-        const img = await captureFramePreview(id);
-        if (img) {
-          setThumbnails((prev) => (prev[id] === img ? prev : { ...prev, [id]: img }));
+      webIds.map(async (id) => {
+        if (captureSet.has(id)) {
+          const img = await captureFramePreview(id);
+          if (img) updates[id] = img;
+        } else if (!thumbnailsRef.current[id]) {
+          const img = await getFramePreviewFromBitmap(id);
+          if (img) updates[id] = img;
         }
       })
     );
+    if (Object.keys(updates).length > 0) {
+      Object.assign(thumbnailsRef.current, updates);
+      setThumbnails((prev) => ({ ...prev, ...updates }));
+    }
     setCarouselOpen(true);
   }, [focusedNodeIds]);
 
@@ -545,11 +952,140 @@ export const App: React.FC = () => {
     }));
   }, []);
 
+  const captureUndoSnapshot = useCallback((label: string) => {
+    const s = stateRef.current;
+    return {
+      label,
+      activeWorkspaceId: s.activeWorkspaceId,
+      workspaces: JSON.parse(JSON.stringify(s.workspaces)) as Workspace[],
+      bookmarks: JSON.parse(JSON.stringify(s.bookmarks)) as FlownetState['bookmarks'],
+      bookmarkFolders: [...s.bookmarkFolders],
+    };
+  }, []);
+
+  const pushUndo = useCallback(
+    (label: string) => {
+      const snap = captureUndoSnapshot(label);
+      undoStackRef.current.push(snap);
+      if (undoStackRef.current.length > 50) {
+        undoStackRef.current.shift();
+      }
+      redoStackRef.current = [];
+    },
+    [captureUndoSnapshot]
+  );
+
+  const showActionToast = useCallback((message: string, durationMs = 2000) => {
+    setExtToast({ status: 'installed', message });
+    if (extToastTimerRef.current) window.clearTimeout(extToastTimerRef.current);
+    extToastTimerRef.current = window.setTimeout(() => setExtToast(null), durationMs);
+  }, []);
+
+  const applyHistorySnapshot = useCallback(
+    (snap: {
+      label: string;
+      activeWorkspaceId: string;
+      workspaces: Workspace[];
+      bookmarks: FlownetState['bookmarks'];
+      bookmarkFolders: string[];
+    }) => {
+      pendingDragUndoRef.current = null;
+      pendingResizeUndoRef.current = null;
+      setState((prev) => {
+        const curCamById = new Map(prev.workspaces.map((w) => [w.id, w.camera]));
+        const restoredWorkspaces = snap.workspaces.map((w) => ({
+          ...w,
+          camera: curCamById.get(w.id) || w.camera,
+        }));
+        const targetWsExists = restoredWorkspaces.some((w) => w.id === snap.activeWorkspaceId);
+        return {
+          ...prev,
+          activeWorkspaceId: targetWsExists
+            ? snap.activeWorkspaceId
+            : restoredWorkspaces[0]?.id || prev.activeWorkspaceId,
+          workspaces: restoredWorkspaces,
+          bookmarks: snap.bookmarks,
+          bookmarkFolders: snap.bookmarkFolders,
+        };
+      });
+      setSelectedNodeIds([]);
+      setZoomedNodeId(null);
+    },
+    []
+  );
+
+  const handleUndo = useCallback(() => {
+    const snap = undoStackRef.current.pop();
+    if (!snap) return;
+    const current = captureUndoSnapshot(snap.label);
+    redoStackRef.current.push(current);
+    if (redoStackRef.current.length > 50) {
+      redoStackRef.current.shift();
+    }
+    applyHistorySnapshot(snap);
+    showActionToast(`Undo: ${snap.label}`);
+  }, [captureUndoSnapshot, applyHistorySnapshot, showActionToast]);
+
+  const handleRedo = useCallback(() => {
+    const snap = redoStackRef.current.pop();
+    if (!snap) return;
+    const current = captureUndoSnapshot(snap.label);
+    undoStackRef.current.push(current);
+    if (undoStackRef.current.length > 50) {
+      undoStackRef.current.shift();
+    }
+    applyHistorySnapshot(snap);
+    showActionToast(`Redo: ${snap.label}`);
+  }, [captureUndoSnapshot, applyHistorySnapshot, showActionToast]);
+
   const updateCamera = useCallback(
     (updater: (cam: Camera) => Camera) => {
-      updateActiveWorkspace((ws) => ({ ...ws, camera: updater(ws.camera) }));
+      updateActiveWorkspace((ws) => {
+        const nextCam = updater(ws.camera);
+        cameraRef.current = nextCam;
+        return { ...ws, camera: nextCam };
+      });
     },
     [updateActiveWorkspace]
+  );
+
+  // Direct-DOM camera transform + GPU overview canvas draw during wheel zoom, MMB pan & camera glides
+  const applyCameraDirect = useCallback((cam: Camera) => {
+    isDirectCameraActiveRef.current = true;
+    cameraRef.current = cam;
+    const world = activeWorldRef.current;
+    if (world) {
+      world.style.transform = `translate3d(${cam.x}px, ${cam.y}px, 0) scale(${cam.zoom})`;
+    }
+    overviewLayerRef.current?.draw(cam);
+  }, []);
+
+  const commitCameraDirect = useCallback(() => {
+    if (navSettleTimerRef.current !== null) {
+      window.clearTimeout(navSettleTimerRef.current);
+      navSettleTimerRef.current = null;
+    }
+    const finalCam = { ...cameraRef.current };
+    isDirectCameraActiveRef.current = false;
+    setGlideFrozenCompositedIds((prev) => (prev === null ? prev : null));
+    updateCamera(() => finalCam);
+  }, [updateCamera]);
+
+  const scheduleCameraCommit = useCallback(
+    (delayMs = 200) => {
+      if (navSettleTimerRef.current !== null) {
+        window.clearTimeout(navSettleTimerRef.current);
+      }
+      navSettleTimerRef.current = window.setTimeout(() => {
+        navSettleTimerRef.current = null;
+        const finalCam = { ...cameraRef.current };
+        isDirectCameraActiveRef.current = false;
+        setGlideFrozenCompositedIds((prev) => (prev === null ? prev : null));
+        setZoomedNodeId((prev) => (prev === null ? prev : null));
+        updateCamera(() => finalCam);
+      }, delayMs);
+    },
+    [updateCamera]
   );
 
   const cancelWheelZoomAnim = useCallback(() => {
@@ -562,12 +1098,31 @@ export const App: React.FC = () => {
       window.cancelAnimationFrame(cameraTweenRef.current);
       cameraTweenRef.current = null;
     }
+    if (navSettleTimerRef.current !== null) {
+      window.clearTimeout(navSettleTimerRef.current);
+      navSettleTimerRef.current = null;
+    }
+    isDirectCameraActiveRef.current = false;
+    setGlideFrozenCompositedIds((prev) => (prev === null ? prev : null));
   }, []);
 
   const animateCameraTo = useCallback(
-    (target: { x: number; y: number; zoom: number }, durationMs = 460) => {
+    (target: { x: number; y: number; zoom: number }, durationMs = 380) => {
       cancelWheelZoomAnim();
+      // Freeze active/composited frame set for the duration of the glide so zero frames mount,
+      // spawn processes, or swap DOM/canvas mid-flight.
+      isDirectCameraActiveRef.current = true;
+      setGlideFrozenCompositedIds(new Set(latestCompositedSetRef.current));
       const startCam = { ...cameraRef.current };
+      const rect = viewportRef.current?.getBoundingClientRect();
+      const vw = rect?.width || window.innerWidth;
+      const vh = rect?.height || window.innerHeight;
+      const z0 = Math.max(0.05, startCam.zoom);
+      const z1 = Math.max(0.05, target.zoom);
+      const wx0 = (vw / 2 - startCam.x) / z0;
+      const wy0 = (vh / 2 - startCam.y) / z0;
+      const wx1 = (vw / 2 - target.x) / z1;
+      const wy1 = (vh / 2 - target.y) / z1;
       const startTime = performance.now();
 
       const step = (now: number) => {
@@ -577,24 +1132,29 @@ export const App: React.FC = () => {
             ? 4 * rawT * rawT * rawT
             : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
 
+        // Exponential log-zoom + world-center lerp keeps the target dead-center throughout the glide
+        const z = z0 * Math.pow(z1 / z0, eased);
+        const wx = wx0 + (wx1 - wx0) * eased;
+        const wy = wy0 + (wy1 - wy0) * eased;
         const nextCam = {
-          x: startCam.x + (target.x - startCam.x) * eased,
-          y: startCam.y + (target.y - startCam.y) * eased,
-          zoom: startCam.zoom + (target.zoom - startCam.zoom) * eased,
+          x: vw / 2 - wx * z,
+          y: vh / 2 - wy * z,
+          zoom: z,
         };
-        cameraRef.current = nextCam;
-        updateCamera(() => nextCam);
+        applyCameraDirect(nextCam);
 
         if (rawT < 1) {
           cameraTweenRef.current = window.requestAnimationFrame(step);
         } else {
+          applyCameraDirect(target);
           cameraTweenRef.current = null;
+          commitCameraDirect();
         }
       };
 
       cameraTweenRef.current = window.requestAnimationFrame(step);
     },
-    [cancelWheelZoomAnim, updateCamera]
+    [cancelWheelZoomAnim, applyCameraDirect, commitCameraDirect]
   );
 
   const createFrame = useCallback(
@@ -604,6 +1164,7 @@ export const App: React.FC = () => {
       options?: { zoomFit?: boolean; animateZoom?: boolean; isPrivate?: boolean }
     ) => {
       const url = normalizeUserInputToUrl(rawUrl, state.searchEngine, state.customSearchUrl);
+      pushUndo(parentNode ? 'Branch frame' : 'New frame');
       const id = `n${Date.now()}${Math.floor(Math.random() * 1000)}`;
       const rect = viewportRef.current?.getBoundingClientRect();
 
@@ -618,19 +1179,39 @@ export const App: React.FC = () => {
         options?.isPrivate || parentNode?.isPrivate || activeWorkspace.isPrivate
       );
 
-      const existingNodes = activeNodesRef.current;
-      const pos = parentNode
-        ? computeChildSpawnPosition(parentNode, existingNodes, frameW, frameH)
-        : computeRootSpawnPosition(existingNodes, frameW, frameH);
-      const maxZ = existingNodes.reduce((acc, n) => Math.max(acc, n.zIndex), 1);
+      const curWs =
+        stateRef.current.workspaces.find((w) => w.id === stateRef.current.activeWorkspaceId) ||
+        activeWorkspace;
+      const existingNodes = curWs.nodes;
+      const existingEdges = curWs.edges;
+      let spawnX: number;
+      let spawnY: number;
+      let shiftedExistingNodes: CanvasFrameNode[] = existingNodes;
+      if (parentNode) {
+        const res = computeChildSpawnWithTreeShift(
+          parentNode,
+          existingNodes,
+          existingEdges,
+          frameW,
+          frameH
+        );
+        spawnX = res.x;
+        spawnY = res.y;
+        shiftedExistingNodes = res.shiftedNodes;
+      } else {
+        const rootPos = computeRootSpawnPosition(existingNodes, frameW, frameH);
+        spawnX = rootPos.x;
+        spawnY = rootPos.y;
+      }
+      const maxZ = shiftedExistingNodes.reduce((acc, n) => Math.max(acc, n.zIndex), 1);
 
       const newNode: CanvasFrameNode = {
         id,
         url,
         title: getDisplayHost(url),
         isPrivate: isPrivate || undefined,
-        x: pos.x,
-        y: pos.y,
+        x: spawnX,
+        y: spawnY,
         width: frameW,
         height: frameH,
         zIndex: maxZ + 1,
@@ -656,10 +1237,13 @@ export const App: React.FC = () => {
             ]
           : ws.edges;
 
+        const baseNodes =
+          shiftedExistingNodes !== existingNodes ? shiftedExistingNodes : ws.nodes;
+
         return {
           ...ws,
           camera: targetCam && !options?.animateZoom ? targetCam : ws.camera,
-          nodes: [...ws.nodes, newNode],
+          nodes: [...baseNodes, newNode],
           edges: nextEdges,
         };
       });
@@ -766,10 +1350,12 @@ export const App: React.FC = () => {
   activeNodesRef.current = activeWorkspace.nodes;
   workspacesRef.current = state.workspaces;
   selectedNodeIdsRef.current = selectedNodeIds;
-  cameraRef.current = activeWorkspace.camera;
+  if (!isDirectCameraActiveRef.current) {
+    cameraRef.current = activeWorkspace.camera;
+  }
   createFrameRef.current = createFrame;
 
-  // Expose live workspace list to nativeBridge right-click context menu
+  // Expose live workspace list, branch root info, selection & keepAlive to nativeBridge right-click menus
   (window as unknown as {
     __flownetGetWorkspaces?: () => Array<{
       id: string;
@@ -777,6 +1363,21 @@ export const App: React.FC = () => {
       icon: string;
       isPrivate?: boolean;
     }>;
+    __flownetGetFrameKeepAlive?: (frameId: string) => boolean;
+    __flownetGetFrameContextInfo?: (frameId?: string) => {
+      activeWorkspaceId: string;
+      workspaces: Array<{
+        id: string;
+        name: string;
+        icon: string;
+        isPrivate?: boolean;
+      }>;
+      keepAlive: boolean;
+      inSavedSplit: boolean;
+      branchNodeIds: string[];
+      wholeBranchNodeIds: string[];
+      selectedNodeIds: string[];
+    };
   }).__flownetGetWorkspaces = () =>
     workspacesRef.current.map((w) => ({
       id: w.id,
@@ -784,6 +1385,244 @@ export const App: React.FC = () => {
       icon: w.icon,
       isPrivate: w.isPrivate,
     }));
+  (window as unknown as {
+    __flownetGetFrameKeepAlive?: (frameId: string) => boolean;
+  }).__flownetGetFrameKeepAlive = (frameId: string) => {
+    for (const ws of workspacesRef.current) {
+      const n = ws.nodes.find((node) => node.id === frameId);
+      if (n) return Boolean(n.keepAlive);
+    }
+    return false;
+  };
+  (window as unknown as {
+    __flownetGetFrameContextInfo?: (frameId?: string) => {
+      activeWorkspaceId: string;
+      workspaces: Array<{
+        id: string;
+        name: string;
+        icon: string;
+        isPrivate?: boolean;
+      }>;
+      keepAlive: boolean;
+      inSavedSplit: boolean;
+      branchNodeIds: string[];
+      wholeBranchNodeIds: string[];
+      selectedNodeIds: string[];
+    };
+  }).__flownetGetFrameContextInfo = (frameId?: string) => {
+    const curState = stateRef.current;
+    const activeWs =
+      curState.workspaces.find((w) => w.id === curState.activeWorkspaceId) ||
+      curState.workspaces[0];
+    const wsList = curState.workspaces.map((w) => ({
+      id: w.id,
+      name: w.name,
+      icon: w.icon,
+      isPrivate: w.isPrivate,
+    }));
+
+    let keepAlive = false;
+    let inSavedSplit = false;
+    let branchNodeIds: string[] = [];
+    let wholeBranchNodeIds: string[] = [];
+    if (frameId && activeWs) {
+      const targetNode = activeWs.nodes.find((n) => n.id === frameId);
+      keepAlive = Boolean(targetNode?.keepAlive);
+      const validSavedSplit = (activeWs.savedSplitNodeIds || []).filter((sid) =>
+        activeWs.nodes.some((n) => n.id === sid)
+      );
+      inSavedSplit = validSavedSplit.length >= 2 && validSavedSplit.includes(frameId);
+
+      // Whole connected branch component (works from root or any child frame!)
+      const connected = new Set<string>([frameId]);
+      const bfsQueue = [frameId];
+      while (bfsQueue.length > 0) {
+        const curr = bfsQueue.shift()!;
+        for (const edge of activeWs.edges) {
+          if (edge.sourceId === curr && !connected.has(edge.targetId)) {
+            connected.add(edge.targetId);
+            bfsQueue.push(edge.targetId);
+          } else if (edge.targetId === curr && !connected.has(edge.sourceId)) {
+            connected.add(edge.sourceId);
+            bfsQueue.push(edge.sourceId);
+          }
+        }
+      }
+      if (connected.size > 1) {
+        wholeBranchNodeIds = Array.from(connected);
+      }
+
+      const hasParent = activeWs.edges.some((e) => e.targetId === frameId);
+      const hasChildren = activeWs.edges.some((e) => e.sourceId === frameId);
+      if (!hasParent && hasChildren) {
+        const visited = new Set<string>([frameId]);
+        const queue = [frameId];
+        while (queue.length > 0) {
+          const curr = queue.shift()!;
+          for (const edge of activeWs.edges) {
+            if (edge.sourceId === curr && !visited.has(edge.targetId)) {
+              visited.add(edge.targetId);
+              queue.push(edge.targetId);
+            }
+          }
+        }
+        branchNodeIds = Array.from(visited);
+      }
+    }
+
+    const curSel = selectedNodeIdsRef.current;
+    const activeSel =
+      curSel.length > 1 && (!frameId || curSel.includes(frameId)) ? [...curSel] : [];
+
+    return {
+      activeWorkspaceId: activeWs?.id || '',
+      workspaces: wsList,
+      keepAlive,
+      inSavedSplit,
+      branchNodeIds,
+      wholeBranchNodeIds,
+      selectedNodeIds: activeSel,
+    };
+  };
+
+  moveFramesToWorkspaceRef.current = ({
+    nodeIds,
+    workspaceId,
+    createNewCanvas,
+    isPrivate,
+    rootId,
+    label,
+  }) => {
+    if (!nodeIds || nodeIds.length === 0) return;
+    pushUndo(`Move ${label || `${nodeIds.length} frames`} to canvas`);
+    const moveSet = new Set(nodeIds);
+    const rect = viewportRef.current?.getBoundingClientRect();
+    let toastMsg = '';
+
+    setState((prev) => {
+      const sourceWs = prev.workspaces.find((w) => w.id === prev.activeWorkspaceId);
+      if (!sourceWs) return prev;
+      const movingNodes = sourceWs.nodes.filter((n) => moveSet.has(n.id));
+      if (movingNodes.length === 0) return prev;
+
+      const movingEdges = sourceWs.edges.filter(
+        (e) => moveSet.has(e.sourceId) && moveSet.has(e.targetId)
+      );
+
+      let minX = Infinity;
+      let minY = Infinity;
+      for (const n of movingNodes) {
+        minX = Math.min(minX, n.x);
+        minY = Math.min(minY, n.y);
+      }
+      if (!Number.isFinite(minX)) minX = 0;
+      if (!Number.isFinite(minY)) minY = 0;
+
+      const remainingNodes = sourceWs.nodes.filter((n) => !moveSet.has(n.id));
+      const remainingEdges = sourceWs.edges.filter(
+        (e) => !moveSet.has(e.sourceId) && !moveSet.has(e.targetId)
+      );
+
+      if (createNewCanvas) {
+        const wsId = `space-${Date.now()}`;
+        const wsPrivate = Boolean(isPrivate);
+        const rootNode =
+          (rootId && movingNodes.find((n) => n.id === rootId)) || movingNodes[0];
+        const shiftedNodes: CanvasFrameNode[] = movingNodes.map((n, idx) => ({
+          ...n,
+          x: Math.round(140 + (n.x - minX)),
+          y: Math.round(120 + (n.y - minY)),
+          zIndex: idx + 1,
+          parentId: n.parentId && moveSet.has(n.parentId) ? n.parentId : undefined,
+          isPrivate: wsPrivate ? true : n.isPrivate,
+        }));
+        const cam = rect
+          ? computeFitCamera(shiftedNodes, rect.width, rect.height)
+          : { x: 60, y: 60, zoom: 0.6 };
+        const rootTitle = (rootNode?.title || getDisplayHost(rootNode?.url || '') || '').trim();
+        const shortName =
+          rootTitle.length > 26 ? `${rootTitle.slice(0, 26).trim()}…` : rootTitle;
+        const wsName = wsPrivate
+          ? 'Private Canvas'
+          : rootId && shortName
+          ? shortName
+          : `Canvas ${prev.workspaces.length + 1}`;
+        const newWs: Workspace = {
+          id: wsId,
+          name: wsName,
+          icon: wsPrivate ? '🕶️' : '🌌',
+          theme: wsPrivate ? 'amethyst' : 'midnight',
+          isPrivate: wsPrivate || undefined,
+          camera: cam,
+          nodes: shiftedNodes,
+          edges: movingEdges,
+        };
+        toastMsg = `Moved ${label || `${movingNodes.length} frames`} to ${newWs.icon} ${newWs.name}`;
+        return {
+          ...prev,
+          activeWorkspaceId: wsId,
+          workspaces: [
+            ...prev.workspaces.map((ws) =>
+              ws.id === sourceWs.id
+                ? { ...ws, nodes: remainingNodes, edges: remainingEdges }
+                : ws
+            ),
+            newWs,
+          ],
+        };
+      }
+
+      if (!workspaceId || workspaceId === sourceWs.id) return prev;
+      const targetWs = prev.workspaces.find((w) => w.id === workspaceId);
+      if (!targetWs) return prev;
+
+      const maxTargetRight = targetWs.nodes.reduce(
+        (acc, n) => Math.max(acc, n.x + n.width),
+        -Infinity
+      );
+      const anchorX = Number.isFinite(maxTargetRight) ? maxTargetRight + 220 : 140;
+      const anchorY = 120;
+      const maxZ = targetWs.nodes.reduce((acc, n) => Math.max(acc, n.zIndex), 1);
+
+      const shiftedNodes: CanvasFrameNode[] = movingNodes.map((n, idx) => ({
+        ...n,
+        x: Math.round(anchorX + (n.x - minX)),
+        y: Math.round(anchorY + (n.y - minY)),
+        zIndex: maxZ + idx + 1,
+        parentId: n.parentId && moveSet.has(n.parentId) ? n.parentId : undefined,
+        isPrivate: targetWs.isPrivate ? true : n.isPrivate,
+      }));
+
+      toastMsg = `Moved ${label || `${movingNodes.length} frames`} to ${targetWs.icon} ${targetWs.name}`;
+      return {
+        ...prev,
+        workspaces: prev.workspaces.map((ws) => {
+          if (ws.id === sourceWs.id) {
+            return { ...ws, nodes: remainingNodes, edges: remainingEdges };
+          }
+          if (ws.id === targetWs.id) {
+            return {
+              ...ws,
+              nodes: [...ws.nodes, ...shiftedNodes],
+              edges: [...ws.edges, ...movingEdges],
+            };
+          }
+          return ws;
+        }),
+      };
+    });
+
+    setSelectedNodeId(null);
+    setSelectedNodeIds([]);
+    setZoomedNodeId(null);
+    setFocusedNodeIds((prev) => prev.filter((fid) => !moveSet.has(fid)));
+
+    if (toastMsg) {
+      setExtToast({ status: 'installed', message: toastMsg });
+      if (extToastTimerRef.current) window.clearTimeout(extToastTimerRef.current);
+      extToastTimerRef.current = window.setTimeout(() => setExtToast(null), 3400);
+    }
+  };
 
   openLinkInWorkspaceRef.current = ({
     url: rawUrl,
@@ -791,6 +1630,7 @@ export const App: React.FC = () => {
     createNewCanvas,
     isPrivate,
   }) => {
+    pushUndo('Open link in canvas');
     const url = normalizeUserInputToUrl(rawUrl, state.searchEngine, state.customSearchUrl);
     const rect = viewportRef.current?.getBoundingClientRect();
     const { width: frameW, height: frameH } = computeNewFrameDimensions(
@@ -891,6 +1731,26 @@ export const App: React.FC = () => {
   useEffect(() => {
     return listenFrameEvents({
       onNavigated: ({ id, url }) => {
+        const bgWaiter = bgWarmWaitersRef.current.get(id);
+        const isBgPrewarming = bgWarmActiveSetRef.current.has(id);
+        if (bgWaiter) {
+          bgWaiter();
+        }
+        const existingNode = activeNodesRef.current.find((n) => n.id === id);
+        const urlChanged = !existingNode || existingNode.url !== url;
+        if (!isBgPrewarming && (urlChanged || !getFrameBitmap(id))) {
+          setWarmingNodeIds((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+          window.setTimeout(() => {
+            setWarmingNodeIds((prev) => {
+              if (!prev[id]) return prev;
+              const next = { ...prev };
+              delete next[id];
+              return next;
+            });
+            snapshotQueueRef.current.add(id);
+            void drainSnapshotQueue();
+          }, 1600);
+        }
         setState((prev) => ({
           ...prev,
           workspaces: prev.workspaces.map((ws) => ({
@@ -948,6 +1808,50 @@ export const App: React.FC = () => {
       },
       onOpenLinkInWorkspace: (payload) => {
         openLinkInWorkspaceRef.current(payload);
+      },
+      onToggleFrameKeepAlive: ({ id }) => {
+        pushUndo('Toggle keep frame alive');
+        setState((prev) => ({
+          ...prev,
+          workspaces: prev.workspaces.map((ws) => ({
+            ...ws,
+            nodes: ws.nodes.map((n) =>
+              n.id === id ? { ...n, keepAlive: !n.keepAlive } : n
+            ),
+          })),
+        }));
+      },
+      onRemoveFromSplit: ({ id }) => {
+        pushUndo('Remove frame from split');
+        setState((prev) => ({
+          ...prev,
+          workspaces: prev.workspaces.map((ws) => {
+            if (!ws.savedSplitNodeIds?.includes(id)) return ws;
+            const remaining = ws.savedSplitNodeIds.filter((sid) => sid !== id);
+            return {
+              ...ws,
+              savedSplitNodeIds: remaining.length >= 2 ? remaining : undefined,
+            };
+          }),
+        }));
+        setFocusedNodeIds((prev) => (prev.includes(id) ? prev.filter((fid) => fid !== id) : prev));
+        setExtToast({
+          status: 'installed',
+          message: 'Removed frame from saved split',
+        });
+        if (extToastTimerRef.current) window.clearTimeout(extToastTimerRef.current);
+        extToastTimerRef.current = window.setTimeout(() => setExtToast(null), 2400);
+      },
+      onMoveFramesToWorkspace: (payload) => {
+        moveFramesToWorkspaceRef.current(payload);
+      },
+      onSelectFrames: ({ nodeIds }) => {
+        if (!Array.isArray(nodeIds) || nodeIds.length === 0) return;
+        setSelectedNodeIds(nodeIds);
+        setSelectedNodeId(nodeIds[0]);
+      },
+      onDeleteFrames: ({ nodeIds }) => {
+        deleteFramesRef.current(nodeIds);
       },
       onDoubleRightClick: ({ id }) => {
         const target = activeNodesRef.current.find((n) => n.id === id);
@@ -1027,124 +1931,23 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Synchronize 2x Retina Locked DirectComposition GPU visuals BEFORE paint on every pan/zoom/resize
-  // so the GPU card and DOM border/header commit on the same VSync frame with zero lag.
-  useLayoutEffect(() => {
+  // Apply initial Force Dark Mode CSS once when newly created web frames mount (no forced layout reflow)
+  useEffect(() => {
     if (!hydrated) return;
-
-    const rect = viewportRef.current?.getBoundingClientRect();
-    const vw = rect?.width || window.innerWidth;
-    const vh = rect?.height || window.innerHeight;
-    const cam = activeWorkspace.camera;
-
-    const activeIds = new Set(activeWorkspace.nodes.map((n) => n.id));
-    const syncList: Array<{
-      id: string;
-      screenX: number;
-      screenY: number;
-      logicalWidth: number;
-      logicalHeight: number;
-      scale: number;
-      zIndex: number;
-      visible: boolean;
-    }> = [];
-
-    for (const id of spawnedIdsRef.current) {
-      if (!activeIds.has(id)) {
-        syncList.push({
-          id,
-          screenX: 0,
-          screenY: 0,
-          logicalWidth: 640,
-          logicalHeight: 480,
-          scale: 1,
-          zIndex: 0,
-          visible: false,
-        });
-      }
-    }
-
-    const gap = 8;
-    const splitCount = focusedNodeIds.length;
-
     for (const node of activeWorkspace.nodes) {
-      const splitIdx = focusedNodeIds.indexOf(node.id);
-      const hiddenByFocus = isInFocusMode && splitIdx === -1;
-
-      let screenX: number;
-      let screenY: number;
-      let logicalW: number;
-      let logicalH: number;
-      let scale: number;
-
-      if (splitIdx !== -1) {
-        const paneW = (vw - 24 - gap * (splitCount - 1)) / splitCount;
-        screenX = 12 + splitIdx * (paneW + gap);
-        screenY = 104;
-        logicalW = Math.max(200, paneW);
-        logicalH = Math.max(200, vh - 116);
-        scale = 1.0;
-      } else {
-        screenX = node.x * cam.zoom + cam.x;
-        screenY = node.y * cam.zoom + cam.y;
-        logicalW = node.width;
-        logicalH = node.height;
-        scale = cam.zoom;
-      }
-
-      const screenW = logicalW * scale;
-      const screenH = logicalH * scale;
-      const inViewport =
-        !hiddenByFocus &&
-        screenX + screenW > 0 &&
-        screenY + screenH > 0 &&
-        screenX < vw &&
-        screenY < vh;
-
+      if (node.kind === 'image') continue;
       if (!spawnedIdsRef.current.has(node.id)) {
         spawnedIdsRef.current.add(node.id);
-        void spawnFrameWebview({
-          id: node.id,
-          url: node.url,
-          screenX,
-          screenY,
-          logicalWidth: logicalW,
-          logicalHeight: logicalH,
-          scale,
-          zIndex: node.zIndex,
-          muted: Boolean(node.muted),
-        }).then(() => {
-          const darkOn =
-            node.forceDark !== null && node.forceDark !== undefined
-              ? node.forceDark
-              : state.forceDarkSites;
-          if (darkOn) {
-            setTimeout(() => setFrameDarkMode(node.id, true, FORCE_DARK_SITE_CSS), 700);
-          }
-        });
+        const darkOn =
+          node.forceDark !== null && node.forceDark !== undefined
+            ? node.forceDark
+            : state.forceDarkSites;
+        if (darkOn) {
+          window.setTimeout(() => setFrameDarkMode(node.id, true, FORCE_DARK_SITE_CSS), 700);
+        }
       }
-
-      syncList.push({
-        id: node.id,
-        screenX,
-        screenY,
-        logicalWidth: logicalW,
-        logicalHeight: logicalH,
-        scale,
-        zIndex: node.zIndex,
-        visible: inViewport,
-      });
     }
-
-    syncFrameBounds(syncList, overlayBlocking, isInFocusMode);
-  }, [
-    hydrated,
-    activeWorkspace,
-    focusedNodeIds,
-    isInFocusMode,
-    overlayBlocking,
-    state.forceDarkSites,
-  ]);
+  }, [hydrated, activeWorkspace.id, activeWorkspace.nodes.length, state.forceDarkSites]);
 
   const lineage = useMemo(
     () => computeLineage(selectedNodeId, activeWorkspace.edges),
@@ -1187,33 +1990,208 @@ export const App: React.FC = () => {
     [updateActiveWorkspace]
   );
 
+  const resolveDragConnectedEdges = useCallback(
+    (origins: Record<string, { x: number; y: number }>) => {
+      const world = activeWorldRef.current;
+      if (!world) return false;
+      const groups = world.querySelectorAll('g[data-edge-source][data-edge-target]');
+      if (groups.length === 0) return false;
+      const nodeLookup = new Map(activeNodesRef.current.map((n) => [n.id, n]));
+      const connectedEdges: Array<{
+        fromBase: { x: number; y: number; width: number; height: number };
+        toBase: { x: number; y: number; width: number; height: number };
+        moveFrom: boolean;
+        moveTo: boolean;
+        paths: SVGPathElement[];
+        dot: SVGCircleElement | null;
+      }> = [];
+      for (const g of Array.from(groups)) {
+        const srcId = g.getAttribute('data-edge-source') || '';
+        const tgtId = g.getAttribute('data-edge-target') || '';
+        const moveFrom = srcId in origins;
+        const moveTo = tgtId in origins;
+        if (!moveFrom && !moveTo) continue;
+        const fromNode = nodeLookup.get(srcId);
+        const toNode = nodeLookup.get(tgtId);
+        if (!fromNode || !toNode) continue;
+        connectedEdges.push({
+          fromBase: {
+            x: fromNode.x,
+            y: fromNode.y,
+            width: fromNode.width,
+            height: fromNode.height,
+          },
+          toBase: {
+            x: toNode.x,
+            y: toNode.y,
+            width: toNode.width,
+            height: toNode.height,
+          },
+          moveFrom,
+          moveTo,
+          paths: Array.from(g.querySelectorAll('path')) as SVGPathElement[],
+          dot: g.querySelector('circle') as SVGCircleElement | null,
+        });
+      }
+      dragConnectedEdgesRef.current = connectedEdges;
+      dragEdgesResolvedRef.current = true;
+      return true;
+    },
+    []
+  );
+
+  const hideSnapGuides = useCallback(() => {
+    if (snapGuideXRef.current) snapGuideXRef.current.style.display = 'none';
+    if (snapGuideYRef.current) snapGuideYRef.current.style.display = 'none';
+  }, []);
+
   const handleMoveNode = useCallback(
-    (id: string, x: number, y: number) => {
+    (id: string, x: number, y: number, ignoreSnap = false) => {
       const origins = dragGroupOriginsRef.current;
-      if (origins && origins[id] && Object.keys(origins).length > 1) {
-        const dx = x - origins[id].x;
-        const dy = y - origins[id].y;
-        updateActiveWorkspace((ws) => ({
-          ...ws,
-          nodes: ws.nodes.map((n) => {
-            const orig = origins[n.id];
-            return orig
-              ? { ...n, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy) }
-              : n;
-          }),
-        }));
+      const origin = origins?.[id];
+      if (origin && dragGroupElsRef.current.length > 0) {
+        let dx = Math.round(x - origin.x);
+        let dy = Math.round(y - origin.y);
+
+        const baseBounds = dragSnapBoundsRef.current;
+        const targets = dragSnapTargetsRef.current;
+        const safeZoom = Math.max(0.15, cameraRef.current.zoom);
+
+        if (!ignoreSnap && baseBounds && targets.length > 0) {
+          const thresh = 12 / safeZoom;
+          const dL = baseBounds.left + dx;
+          const dR = baseBounds.right + dx;
+          const dCX = (dL + dR) / 2;
+          const dT = baseBounds.top + dy;
+          const dB = baseBounds.bottom + dy;
+          const dCY = (dT + dB) / 2;
+
+          let bestDistX = thresh + 1;
+          let snapOffsetX = 0;
+          let guideXPos = 0;
+          let guideXTop = 0;
+          let guideXBottom = 0;
+
+          let bestDistY = thresh + 1;
+          let snapOffsetY = 0;
+          let guideYPos = 0;
+          let guideYLeft = 0;
+          let guideYRight = 0;
+
+          for (const t of targets) {
+            const xPairs: Array<[number, number]> = [
+              [dL, t.left],
+              [dR, t.right],
+              [dL, t.right],
+              [dR, t.left],
+              [dCX, t.cx],
+            ];
+            for (const [dragVal, targetVal] of xPairs) {
+              const dist = Math.abs(targetVal - dragVal);
+              if (dist < bestDistX) {
+                bestDistX = dist;
+                snapOffsetX = Math.round(targetVal - dragVal);
+                guideXPos = targetVal;
+                guideXTop = Math.min(dT, t.top) - 24 / safeZoom;
+                guideXBottom = Math.max(dB, t.bottom) + 24 / safeZoom;
+              }
+            }
+
+            const yPairs: Array<[number, number]> = [
+              [dT, t.top],
+              [dB, t.bottom],
+              [dT, t.bottom],
+              [dB, t.top],
+              [dCY, t.cy],
+            ];
+            for (const [dragVal, targetVal] of yPairs) {
+              const dist = Math.abs(targetVal - dragVal);
+              if (dist < bestDistY) {
+                bestDistY = dist;
+                snapOffsetY = Math.round(targetVal - dragVal);
+                guideYPos = targetVal;
+                guideYLeft = Math.min(dL, t.left) - 24 / safeZoom;
+                guideYRight = Math.max(dR, t.right) + 24 / safeZoom;
+              }
+            }
+          }
+
+          const linePx = Math.max(1.2, 1.6 / safeZoom);
+          if (bestDistX <= thresh) {
+            dx += snapOffsetX;
+            const gx = snapGuideXRef.current;
+            if (gx) {
+              gx.style.display = 'block';
+              gx.style.left = `${guideXPos}px`;
+              gx.style.top = `${guideXTop}px`;
+              gx.style.width = `${linePx}px`;
+              gx.style.height = `${Math.max(1, guideXBottom - guideXTop)}px`;
+            }
+          } else if (snapGuideXRef.current) {
+            snapGuideXRef.current.style.display = 'none';
+          }
+
+          if (bestDistY <= thresh) {
+            dy += snapOffsetY;
+            const gy = snapGuideYRef.current;
+            if (gy) {
+              gy.style.display = 'block';
+              gy.style.left = `${guideYLeft}px`;
+              gy.style.top = `${guideYPos}px`;
+              gy.style.width = `${Math.max(1, guideYRight - guideYLeft)}px`;
+              gy.style.height = `${linePx}px`;
+            }
+          } else if (snapGuideYRef.current) {
+            snapGuideYRef.current.style.display = 'none';
+          }
+        } else {
+          hideSnapGuides();
+        }
+
+        dragLastDeltaRef.current = { dx, dy };
+        for (const el of dragGroupElsRef.current) {
+          el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+        }
+        // In overview mode <ProvenanceArrows> mounts one frame after setDraggingNodeId(id);
+        // resolve connected SVG edge elements once as soon as they appear.
+        if (!dragEdgesResolvedRef.current) {
+          resolveDragConnectedEdges(origins);
+        }
+        for (const edge of dragConnectedEdgesRef.current) {
+          const from = edge.moveFrom
+            ? { ...edge.fromBase, x: edge.fromBase.x + dx, y: edge.fromBase.y + dy }
+            : edge.fromBase;
+          const to = edge.moveTo
+            ? { ...edge.toBase, x: edge.toBase.x + dx, y: edge.toBase.y + dy }
+            : edge.toBase;
+          const { path, startX, startY } = computeEdgePath(from, to);
+          for (const pEl of edge.paths) {
+            pEl.setAttribute('d', path);
+          }
+          if (edge.dot) {
+            edge.dot.setAttribute('cx', String(startX));
+            edge.dot.setAttribute('cy', String(startY));
+          }
+        }
         return;
+      }
+      if (pendingDragUndoRef.current) {
+        undoStackRef.current.push(pendingDragUndoRef.current);
+        if (undoStackRef.current.length > 50) undoStackRef.current.shift();
+        redoStackRef.current = [];
+        pendingDragUndoRef.current = null;
       }
       updateActiveWorkspace((ws) => ({
         ...ws,
         nodes: ws.nodes.map((n) => (n.id === id ? { ...n, x, y } : n)),
       }));
     },
-    [updateActiveWorkspace]
+    [updateActiveWorkspace, resolveDragConnectedEdges, hideSnapGuides]
   );
 
   const transferNodeToWorkspace = useCallback(
     (nodeId: string, targetWorkspaceId: string) => {
+      pushUndo('Move frame to canvas');
       let movedTitle = '';
       let targetLabel = '';
       setState((prev) => {
@@ -1241,10 +2219,12 @@ export const App: React.FC = () => {
           ...prev,
           workspaces: prev.workspaces.map((ws) => {
             if (ws.id === sourceWs.id) {
+              const nextSplit = (ws.savedSplitNodeIds || []).filter((sid) => sid !== nodeId);
               return {
                 ...ws,
                 nodes: ws.nodes.filter((n) => n.id !== nodeId),
                 edges: ws.edges.filter((e) => e.sourceId !== nodeId && e.targetId !== nodeId),
+                savedSplitNodeIds: nextSplit.length >= 2 ? nextSplit : undefined,
               };
             }
             if (ws.id === targetWs.id) {
@@ -1284,16 +2264,65 @@ export const App: React.FC = () => {
       ? selectedNodeIdsRef.current
       : [id];
     const origins: Record<string, { x: number; y: number }> = {};
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const snapTargets: Array<{
+      left: number;
+      right: number;
+      cx: number;
+      top: number;
+      bottom: number;
+      cy: number;
+    }> = [];
     for (const n of activeNodesRef.current) {
       if (groupIds.includes(n.id)) {
         origins[n.id] = { x: n.x, y: n.y };
+        minX = Math.min(minX, n.x);
+        minY = Math.min(minY, n.y);
+        maxX = Math.max(maxX, n.x + n.width);
+        maxY = Math.max(maxY, n.y + n.height);
+      } else {
+        snapTargets.push({
+          left: n.x,
+          right: n.x + n.width,
+          cx: n.x + n.width / 2,
+          top: n.y,
+          bottom: n.y + n.height,
+          cy: n.y + n.height / 2,
+        });
       }
     }
+    dragSnapBoundsRef.current =
+      Number.isFinite(minX) ? { left: minX, right: maxX, top: minY, bottom: maxY } : null;
+    dragSnapTargetsRef.current = snapTargets;
+    hideSnapGuides();
     dragGroupOriginsRef.current = origins;
-  }, []);
+    dragLastDeltaRef.current = { dx: 0, dy: 0 };
+    const world = activeWorldRef.current;
+    const els: HTMLElement[] = [];
+    if (world) {
+      for (const nid of Object.keys(origins)) {
+        const el = world.querySelector(`[data-node-id="${nid}"]`) as HTMLElement | null;
+        if (el) els.push(el);
+      }
+    }
+    dragGroupElsRef.current = els;
+    dragConnectedEdgesRef.current = [];
+    dragEdgesResolvedRef.current = false;
+    resolveDragConnectedEdges(origins);
+    const count = Object.keys(origins).length;
+    pendingDragUndoRef.current = captureUndoSnapshot(
+      count > 1 ? `Move ${count} frames` : 'Move frame'
+    );
+  }, [captureUndoSnapshot, resolveDragConnectedEdges, hideSnapGuides]);
 
   const handleFrameDragPointerMove = useCallback(
     (_id: string, clientX: number, clientY: number) => {
+      const now = performance.now();
+      if (now - lastDropCheckAtRef.current < 48) return;
+      lastDropCheckAtRef.current = now;
       const inRect = (el: Element | null, pad = 0) => {
         if (!el) return false;
         const r = el.getBoundingClientRect();
@@ -1326,6 +2355,18 @@ export const App: React.FC = () => {
   const handleFrameDragEnd = useCallback(
     (id: string) => {
       const targetWsId = hoverDropWsRef.current;
+      const origins = dragGroupOriginsRef.current;
+      const { dx, dy } = dragLastDeltaRef.current;
+      for (const el of dragGroupElsRef.current) {
+        el.style.transform = '';
+      }
+      dragGroupElsRef.current = [];
+      dragConnectedEdgesRef.current = [];
+      dragEdgesResolvedRef.current = false;
+      dragSnapBoundsRef.current = null;
+      dragSnapTargetsRef.current = [];
+      hideSnapGuides();
+      dragLastDeltaRef.current = { dx: 0, dy: 0 };
       hoverDropWsRef.current = null;
       dragGroupOriginsRef.current = null;
       setHoverDropWorkspaceId(null);
@@ -1335,10 +2376,31 @@ export const App: React.FC = () => {
         setWorkspaceMenuOpen(false);
       }
       if (targetWsId && targetWsId !== activeWorkspace.id) {
+        pendingDragUndoRef.current = null;
         transferNodeToWorkspace(id, targetWsId);
+        return;
+      }
+      if (origins && (dx !== 0 || dy !== 0)) {
+        if (pendingDragUndoRef.current) {
+          undoStackRef.current.push(pendingDragUndoRef.current);
+          if (undoStackRef.current.length > 50) undoStackRef.current.shift();
+          redoStackRef.current = [];
+          pendingDragUndoRef.current = null;
+        }
+        updateActiveWorkspace((ws) => ({
+          ...ws,
+          nodes: ws.nodes.map((n) => {
+            const orig = origins[n.id];
+            return orig
+              ? { ...n, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy) }
+              : n;
+          }),
+        }));
+      } else {
+        pendingDragUndoRef.current = null;
       }
     },
-    [activeWorkspace.id, transferNodeToWorkspace]
+    [activeWorkspace.id, transferNodeToWorkspace, updateActiveWorkspace]
   );
 
   const addCanvasBookmark = useCallback(
@@ -1359,6 +2421,7 @@ export const App: React.FC = () => {
         extToastTimerRef.current = window.setTimeout(() => setExtToast(null), 2800);
         return;
       }
+      pushUndo('Add canvas bookmark');
 
       const item: CanvasBookmarkItem = {
         id: `cbm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1385,6 +2448,7 @@ export const App: React.FC = () => {
 
   const removeCanvasBookmark = useCallback(
     (bookmarkId: string) => {
+      pushUndo('Remove canvas bookmark');
       updateActiveWorkspace((ws) => ({
         ...ws,
         bookmarks: (ws.bookmarks || []).filter((b) => b.id !== bookmarkId),
@@ -1464,8 +2528,18 @@ export const App: React.FC = () => {
     [addCanvasBookmark]
   );
 
+  const handleResizeStart = useCallback(() => {
+    pendingResizeUndoRef.current = captureUndoSnapshot('Resize frame');
+  }, [captureUndoSnapshot]);
+
   const handleResizeNode = useCallback(
     (id: string, x: number, y: number, width: number, height: number) => {
+      if (pendingResizeUndoRef.current) {
+        undoStackRef.current.push(pendingResizeUndoRef.current);
+        if (undoStackRef.current.length > 50) undoStackRef.current.shift();
+        redoStackRef.current = [];
+        pendingResizeUndoRef.current = null;
+      }
       updateActiveWorkspace((ws) => ({
         ...ws,
         nodes: ws.nodes.map((n) =>
@@ -1478,6 +2552,7 @@ export const App: React.FC = () => {
 
   const handleToggleMute = useCallback(
     (node: CanvasFrameNode) => {
+      pushUndo(node.muted ? 'Unmute frame' : 'Mute frame');
       const nextMuted = !node.muted;
       void setFrameMuted(node.id, nextMuted);
       updateActiveWorkspace((ws) => ({
@@ -1490,6 +2565,7 @@ export const App: React.FC = () => {
 
   const handleToggleDark = useCallback(
     (node: CanvasFrameNode) => {
+      pushUndo('Toggle dark mode');
       const currentlyDark =
         node.forceDark !== null && node.forceDark !== undefined
           ? node.forceDark
@@ -1507,6 +2583,11 @@ export const App: React.FC = () => {
   const handleCloseNode = useCallback(
     (id: string) => {
       const closingNode = activeWorkspace.nodes.find((n) => n.id === id);
+      pushUndo(
+        closingNode
+          ? `Close "${(closingNode.title || getDisplayHost(closingNode.url)).slice(0, 28)}"`
+          : 'Close frame'
+      );
       const remainingNodes = activeWorkspace.nodes.filter((n) => n.id !== id);
       const wasZoomedOnThis = zoomedNodeId === id || focusedNodeIds.includes(id);
       const parentId =
@@ -1527,11 +2608,15 @@ export const App: React.FC = () => {
           clearPrivateBrowsingData();
         }
       }
-      updateActiveWorkspace((ws) => ({
-        ...ws,
-        nodes: ws.nodes.filter((n) => n.id !== id),
-        edges: ws.edges.filter((e) => e.sourceId !== id && e.targetId !== id),
-      }));
+      updateActiveWorkspace((ws) => {
+        const nextSplit = (ws.savedSplitNodeIds || []).filter((sid) => sid !== id);
+        return {
+          ...ws,
+          nodes: ws.nodes.filter((n) => n.id !== id),
+          edges: ws.edges.filter((e) => e.sourceId !== id && e.targetId !== id),
+          savedSplitNodeIds: nextSplit.length >= 2 ? nextSplit : undefined,
+        };
+      });
 
       if (!wasZoomedOnThis) {
         if (selectedNodeId === id) setSelectedNodeId(null);
@@ -1571,12 +2656,76 @@ export const App: React.FC = () => {
     ]
   );
 
+  const handleDeleteFrames = useCallback(
+    (nodeIds: string[]) => {
+      const uniqueIds = Array.from(new Set(nodeIds)).filter((nid) =>
+        activeWorkspace.nodes.some((n) => n.id === nid)
+      );
+      if (uniqueIds.length === 0) return;
+      if (uniqueIds.length === 1) {
+        handleCloseNode(uniqueIds[0]);
+        return;
+      }
+
+      const idSet = new Set(uniqueIds);
+      pushUndo(`Delete ${uniqueIds.length} frames`);
+      const hadPrivate = activeWorkspace.nodes.some(
+        (n) => idSet.has(n.id) && (n.isPrivate || activeWorkspace.isPrivate)
+      );
+      for (const nid of uniqueIds) {
+        void closeFrameWebview(nid);
+        spawnedIdsRef.current.delete(nid);
+      }
+
+      setFocusedNodeIds((prev) => prev.filter((fid) => !idSet.has(fid)));
+      setSelectedNodeIds((prev) => prev.filter((sid) => !idSet.has(sid)));
+      if (selectedNodeId && idSet.has(selectedNodeId)) setSelectedNodeId(null);
+      if (zoomedNodeId && idSet.has(zoomedNodeId)) setZoomedNodeId(null);
+
+      if (hadPrivate) {
+        const hasOtherPrivate = workspacesRef.current.some((ws) =>
+          ws.nodes.some((n) => !idSet.has(n.id) && (ws.isPrivate || n.isPrivate))
+        );
+        if (!hasOtherPrivate) {
+          clearPrivateBrowsingData();
+        }
+      }
+
+      updateActiveWorkspace((ws) => {
+        const nextSplit = (ws.savedSplitNodeIds || []).filter((sid) => !idSet.has(sid));
+        return {
+          ...ws,
+          nodes: ws.nodes.filter((n) => !idSet.has(n.id)),
+          edges: ws.edges.filter((e) => !idSet.has(e.sourceId) && !idSet.has(e.targetId)),
+          savedSplitNodeIds: nextSplit.length >= 2 ? nextSplit : undefined,
+        };
+      });
+
+      setExtToast({
+        status: 'installed',
+        message: `Deleted ${uniqueIds.length} frames`,
+      });
+      if (extToastTimerRef.current) window.clearTimeout(extToastTimerRef.current);
+      extToastTimerRef.current = window.setTimeout(() => setExtToast(null), 2600);
+    },
+    [
+      activeWorkspace.nodes,
+      activeWorkspace.isPrivate,
+      selectedNodeId,
+      zoomedNodeId,
+      handleCloseNode,
+      updateActiveWorkspace,
+    ]
+  );
+
+  deleteFramesRef.current = handleDeleteFrames;
+
   const handleFitView = useCallback(() => {
     const rect = viewportRef.current?.getBoundingClientRect();
     if (!rect) return;
     setZoomedNodeId(null);
-    updateCamera(() => computeFitCamera(activeWorkspace.nodes, rect.width, rect.height));
-  }, [activeWorkspace.nodes, updateCamera]);
+    animateCameraTo(computeFitCamera(activeWorkspace.nodes, rect.width, rect.height), 380);
+  }, [activeWorkspace.nodes, animateCameraTo]);
 
   const showFrameZoomHud = useCallback((frameId: string, zoomFactor: number) => {
     const existing = framePageZoomTimersRef.current[frameId];
@@ -1626,23 +2775,32 @@ export const App: React.FC = () => {
 
   const handleZoomFitToggle = useCallback(
     (node: CanvasFrameNode) => {
+      if (isInFocusMode || domFullscreenNodeId) return;
       const rect = viewportRef.current?.getBoundingClientRect();
       if (!rect) return;
       if (zoomedNodeId === node.id) {
         setZoomedNodeId(null);
-        updateCamera(() => computeFitCamera(activeWorkspace.nodes, rect.width, rect.height));
+        animateCameraTo(computeFitCamera(activeWorkspace.nodes, rect.width, rect.height), 380);
       } else {
         handleSelectNode(node.id);
         setZoomedNodeId(node.id);
-        updateCamera(() => computeZoomFitNodeCamera(node, rect.width, rect.height));
-        focusFrameWebview(node.id);
+        animateCameraTo(computeZoomFitNodeCamera(node, rect.width, rect.height), 380);
+        window.setTimeout(() => focusFrameWebview(node.id), 430);
       }
     },
-    [zoomedNodeId, activeWorkspace.nodes, handleSelectNode, updateCamera]
+    [
+      isInFocusMode,
+      domFullscreenNodeId,
+      zoomedNodeId,
+      activeWorkspace.nodes,
+      handleSelectNode,
+      animateCameraTo,
+    ]
   );
 
   const handleToggleZoomAtCursor = useCallback(
     (preferSelected = false) => {
+      if (isInFocusMode || domFullscreenNodeId) return;
       const hoveredId = hoveredNodeIdRef.current;
       if (hoveredId) {
         const hoveredNode = activeWorkspace.nodes.find((n) => n.id === hoveredId);
@@ -1664,26 +2822,79 @@ export const App: React.FC = () => {
       }
       handleFitView();
     },
-    [activeWorkspace.nodes, zoomedNodeId, selectedNodeId, handleZoomFitToggle, handleFitView]
+    [
+      isInFocusMode,
+      domFullscreenNodeId,
+      activeWorkspace.nodes,
+      zoomedNodeId,
+      selectedNodeId,
+      handleZoomFitToggle,
+      handleFitView,
+    ]
   );
+
+  const handleRemoveFromSplit = useCallback((id: string) => {
+    pushUndo('Remove frame from split');
+    setState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.map((ws) => {
+        if (!ws.savedSplitNodeIds?.includes(id)) return ws;
+        const remaining = ws.savedSplitNodeIds.filter((sid) => sid !== id);
+        return {
+          ...ws,
+          savedSplitNodeIds: remaining.length >= 2 ? remaining : undefined,
+        };
+      }),
+    }));
+    setFocusedNodeIds((prev) => (prev.includes(id) ? prev.filter((fid) => fid !== id) : prev));
+    setExtToast({
+      status: 'installed',
+      message: 'Removed frame from saved split',
+    });
+    if (extToastTimerRef.current) window.clearTimeout(extToastTimerRef.current);
+    extToastTimerRef.current = window.setTimeout(() => setExtToast(null), 2400);
+  }, []);
 
   zoomFitToggleRef.current = handleZoomFitToggle;
 
+  const enterFocusForNode = useCallback(
+    (nodeId: string) => {
+      const validSavedSplit = (activeWorkspace.savedSplitNodeIds || []).filter((sid) =>
+        activeWorkspace.nodes.some((n) => n.id === sid)
+      );
+      if (validSavedSplit.length >= 2 && validSavedSplit.includes(nodeId)) {
+        setFocusedNodeIds(validSavedSplit);
+      } else {
+        setFocusedNodeIds([nodeId]);
+      }
+    },
+    [activeWorkspace.savedSplitNodeIds, activeWorkspace.nodes]
+  );
+
   frameShortcutRef.current = (id: string, shortcut: string) => {
     if (shortcut === 'ctrl-tab') {
-      if (carouselOpen) setCarouselOpen(false);
-      else void openCarouselWithFreshPreviews();
+      if (isInFocusMode) {
+        if (carouselOpen) setCarouselOpen(false);
+        else void openCarouselWithFreshPreviews();
+      } else {
+        setCanvasSwitcherOpen((v) => !v);
+      }
     } else if (shortcut === 'ctrl-f') {
-      setFocusedNodeIds((prev) => (prev.length > 0 ? [] : [id]));
+      if (isInFocusMode) setFocusedNodeIds([]);
+      else enterFocusForNode(id);
     } else if (shortcut === 'ctrl-shift-space' || shortcut === 'shift-s') {
       setPaletteQuery('');
       setPaletteOpen((v) => !v);
+    } else if (shortcut === 'ctrl-z') {
+      handleUndo();
+    } else if (shortcut === 'ctrl-y') {
+      handleRedo();
     } else if (shortcut === 'four-finger-tap') {
       const now = Date.now();
       if (now - lastFourFingerAtRef.current < 320) return;
       lastFourFingerAtRef.current = now;
       handleToggleZoomAtCursor(false);
-    } else if (shortcut === 'ctrl-shift-z') {
+    } else if (shortcut === 'alt-z' || shortcut === 'ctrl-shift-z') {
       handleToggleZoomAtCursor(true);
     } else if (shortcut === 'ctrl-b') {
       setBookmarksOpen((v) => !v);
@@ -1695,6 +2906,7 @@ export const App: React.FC = () => {
       else updateCamera((c) => ({ ...c, zoom: 1 }));
     } else if (shortcut === 'escape') {
       if (carouselOpen) setCarouselOpen(false);
+      else if (canvasSwitcherOpen) setCanvasSwitcherOpen(false);
       else if (isInFocusMode) setFocusedNodeIds([]);
     } else if (shortcut.startsWith('ctrl-arrow')) {
       const current =
@@ -1708,15 +2920,16 @@ export const App: React.FC = () => {
         setZoomedNodeId(next.id);
         const rect = viewportRef.current?.getBoundingClientRect();
         if (rect) {
-          updateCamera(() => computeZoomFitNodeCamera(next, rect.width, rect.height));
+          animateCameraTo(computeZoomFitNodeCamera(next, rect.width, rect.height), 340);
         }
-        focusFrameWebview(next.id);
+        window.setTimeout(() => focusFrameWebview(next.id), 360);
       }
     }
   };
 
   const handleTidyLayout = useCallback(() => {
     if (activeWorkspace.nodes.length <= 1) return;
+    pushUndo('Tidy layout');
     const tidied = computeTidyTreeLayout(activeWorkspace.nodes, activeWorkspace.edges);
     updateActiveWorkspace((ws) => ({ ...ws, nodes: tidied }));
     const rect = viewportRef.current?.getBoundingClientRect();
@@ -1743,39 +2956,71 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Split-screen insert from FocusCarousel
-  const handleSplitInsert = useCallback((nodeId: string, insertIndex: number) => {
-    setFocusedNodeIds((prev) => {
-      const filtered = prev.filter((id) => id !== nodeId);
-      const clampedIdx = Math.max(0, Math.min(filtered.length, insertIndex));
-      filtered.splice(clampedIdx, 0, nodeId);
-      return filtered;
-    });
-    setCarouselOpen(false);
-  }, []);
+  // Split-screen insert from FocusCarousel (remembers 1 saved split per canvas)
+  const handleSplitInsert = useCallback(
+    (nodeId: string, insertIndex: number) => {
+      let nextSplit: string[] = [];
+      setFocusedNodeIds((prev) => {
+        const filtered = prev.filter((id) => id !== nodeId);
+        const clampedIdx = Math.max(0, Math.min(filtered.length, insertIndex));
+        filtered.splice(clampedIdx, 0, nodeId);
+        nextSplit = filtered;
+        return filtered;
+      });
+      window.setTimeout(() => {
+        if (nextSplit.length >= 2) {
+          updateActiveWorkspace((ws) => ({
+            ...ws,
+            savedSplitNodeIds: [...nextSplit],
+          }));
+        }
+      }, 0);
+      setCarouselOpen(false);
+    },
+    [updateActiveWorkspace]
+  );
 
   // MMB Pan & LMB Box Select on Canvas
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
     if (e.button === 1) {
       e.preventDefault();
       cancelWheelZoomAnim();
-      setZoomedNodeId(null);
-      setIsPanning(true);
+      viewportRef.current?.classList.add('panning');
 
       const startX = e.clientX;
       const startY = e.clientY;
-      const origX = activeWorkspace.camera.x;
-      const origY = activeWorkspace.camera.y;
+      const origCam = { ...cameraRef.current };
+      let panRafId: number | null = null;
+      let latestX = startX;
+      let latestY = startY;
+
+      const flushPan = () => {
+        panRafId = null;
+        applyCameraDirect({
+          ...origCam,
+          x: origCam.x + (latestX - startX),
+          y: origCam.y + (latestY - startY),
+        });
+      };
 
       const onMove = (ev: PointerEvent) => {
-        updateCamera((cam) => ({
-          ...cam,
-          x: origX + (ev.clientX - startX),
-          y: origY + (ev.clientY - startY),
-        }));
+        latestX = ev.clientX;
+        latestY = ev.clientY;
+        if (panRafId === null) {
+          panRafId = window.requestAnimationFrame(flushPan);
+        }
       };
-      const onUp = () => {
-        setIsPanning(false);
+      const onUp = (ev: PointerEvent) => {
+        if (panRafId !== null) {
+          window.cancelAnimationFrame(panRafId);
+          panRafId = null;
+          latestX = ev.clientX;
+          latestY = ev.clientY;
+          flushPan();
+        }
+        viewportRef.current?.classList.remove('panning');
+        setZoomedNodeId((prev) => (prev === null ? prev : null));
+        commitCameraDirect();
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
       };
@@ -1852,6 +3097,7 @@ export const App: React.FC = () => {
       const id = `img-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
       const commitNode = (w: number, h: number) => {
+        pushUndo('Add image frame');
         const clampedW = Math.round(Math.max(200, Math.min(960, w)));
         const clampedH = Math.round(Math.max(160, Math.min(800, h)));
         const nx = Math.round(worldX - clampedW / 2);
@@ -2020,6 +3266,11 @@ export const App: React.FC = () => {
   const handleCanvasContextMenu = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement)?.closest?.('.frame-surface')) return;
     e.preventDefault();
+    if (e.ctrlKey) return;
+    if (selectedNodeIdsRef.current.length > 1) {
+      showSelectionContextMenu(selectedNodeIdsRef.current, e.clientX, e.clientY);
+      return;
+    }
     const now = Date.now();
     if (now - lastBgRightClickRef.current <= 360) {
       lastBgRightClickRef.current = 0;
@@ -2067,8 +3318,12 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Normal scroll inside any frame scrolls the webpage only, never canvas zoom
-      if (overSurface) {
+      // Normal scroll inside any live frame scrolls the webpage only, never canvas zoom
+      // (Paused / GPU-composited overview frames still allow wheel zoom smoothly toward cursor)
+      const overPausedFrame = Boolean(
+        targetEl?.closest?.('.canvas-frame.paused-frame, .canvas-frame.canvas-composited')
+      );
+      if (overSurface && !overPausedFrame) {
         return;
       }
 
@@ -2082,13 +3337,17 @@ export const App: React.FC = () => {
       const rawDeltaY =
         e.deltaMode === 1 ? e.deltaY * 14 : e.deltaMode === 2 ? e.deltaY * 180 : e.deltaY;
       const factor = Math.exp(-rawDeltaY * 0.0014);
-      setZoomedNodeId(null);
 
       const anim = wheelZoomAnimRef.current;
       const baseZoom = anim.rafId !== null ? anim.targetZoom : cameraRef.current.zoom;
       anim.targetZoom = clampZoom(baseZoom * factor);
       anim.px = px;
       anim.py = py;
+
+      if (navSettleTimerRef.current !== null) {
+        window.clearTimeout(navSettleTimerRef.current);
+        navSettleTimerRef.current = null;
+      }
 
       if (anim.rafId === null) {
         anim.lastTime = performance.now();
@@ -2100,22 +3359,23 @@ export const App: React.FC = () => {
           if (Math.abs(diff) < 0.0008) {
             const finalZoom = anim.targetZoom;
             const ratio = finalZoom / cur.zoom;
-            updateCamera((cam) => ({
+            applyCameraDirect({
               zoom: finalZoom,
-              x: anim.px - (anim.px - cam.x) * ratio,
-              y: anim.py - (anim.py - cam.y) * ratio,
-            }));
+              x: anim.px - (anim.px - cur.x) * ratio,
+              y: anim.py - (anim.py - cur.y) * ratio,
+            });
             anim.rafId = null;
+            scheduleCameraCommit(220);
             return;
           }
           const alpha = 1 - Math.exp(-dt * 16);
           const nextZoom = clampZoom(cur.zoom + diff * alpha);
           const ratio = nextZoom / cur.zoom;
-          updateCamera((cam) => ({
+          applyCameraDirect({
             zoom: nextZoom,
-            x: anim.px - (anim.px - cam.x) * ratio,
-            y: anim.py - (anim.py - cam.y) * ratio,
-          }));
+            x: anim.px - (anim.px - cur.x) * ratio,
+            y: anim.py - (anim.py - cur.y) * ratio,
+          });
           anim.rafId = window.requestAnimationFrame(step);
         };
         anim.rafId = window.requestAnimationFrame(step);
@@ -2135,10 +3395,13 @@ export const App: React.FC = () => {
     downloadsOpen,
     extensionsOpen,
     settingsOpen,
+    updateModalOpen,
     activeExtPopup,
     carouselOpen,
     isInFocusMode,
-    updateCamera,
+    applyCameraDirect,
+    scheduleCameraCommit,
+    cancelWheelZoomAnim,
     showFrameZoomHud,
   ]);
 
@@ -2157,9 +3420,58 @@ export const App: React.FC = () => {
     }
 
     const qLower = q.toLowerCase();
-    const localMatches: Array<{ label: string; value: string; sub?: string; kind: 'search' | 'site' }> = [];
+    const localMatches: Array<{
+      label: string;
+      value: string;
+      sub?: string;
+      kind: 'frame' | 'search' | 'site';
+      nodeId?: string;
+      workspaceId?: string;
+      favicon?: string;
+      badge?: string;
+    }> = [];
     const seenUrls = new Set<string>();
+    const seenNodeIds = new Set<string>();
 
+    // 1. Already open frames (active canvas first, then other canvases)
+    const orderedWorkspaces = [
+      ...state.workspaces.filter((w) => w.id === activeWorkspace.id),
+      ...state.workspaces.filter((w) => w.id !== activeWorkspace.id),
+    ];
+    let frameMatchesCount = 0;
+    for (const ws of orderedWorkspaces) {
+      for (const n of ws.nodes) {
+        if (n.kind === 'image') continue;
+        const title = (n.title || '').trim();
+        const host = getDisplayHost(n.url);
+        if (
+          title.toLowerCase().includes(qLower) ||
+          n.url.toLowerCase().includes(qLower) ||
+          host.toLowerCase().includes(qLower)
+        ) {
+          if (!seenNodeIds.has(n.id)) {
+            seenNodeIds.add(n.id);
+            seenUrls.add(n.url);
+            localMatches.push({
+              label: title || host,
+              value: n.url,
+              sub: host,
+              kind: 'frame',
+              nodeId: n.id,
+              workspaceId: ws.id,
+              favicon: n.favicon || getFallbackFavicon(n.url),
+              badge: ws.id === activeWorkspace.id ? 'Open' : `${ws.icon} ${ws.name}`,
+            });
+            frameMatchesCount++;
+          }
+          if (frameMatchesCount >= 4) break;
+        }
+      }
+      if (frameMatchesCount >= 4) break;
+    }
+
+    // 2. Bookmarks & History
+    let siteMatchesCount = 0;
     for (const b of state.bookmarks) {
       if (
         b.title.toLowerCase().includes(qLower) ||
@@ -2173,11 +3485,12 @@ export const App: React.FC = () => {
             sub: getDisplayHost(b.url),
             kind: 'site',
           });
+          siteMatchesCount++;
         }
-        if (localMatches.length >= 3) break;
+        if (siteMatchesCount >= 3) break;
       }
     }
-    if (localMatches.length < 3) {
+    if (siteMatchesCount < 3) {
       for (const h of history) {
         if (
           h.title.toLowerCase().includes(qLower) ||
@@ -2191,14 +3504,15 @@ export const App: React.FC = () => {
               sub: getDisplayHost(h.url),
               kind: 'site',
             });
+            siteMatchesCount++;
           }
-          if (localMatches.length >= 3) break;
+          if (siteMatchesCount >= 3) break;
         }
       }
     }
 
     setPaletteSuggestions(localMatches);
-    setPaletteActiveIdx(-1);
+    setPaletteActiveIdx(localMatches[0]?.kind === 'frame' ? 0 : -1);
 
     let cancelled = false;
     const timer = window.setTimeout(async () => {
@@ -2228,7 +3542,7 @@ export const App: React.FC = () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [paletteOpen, paletteQuery, state.bookmarks, history]);
+  }, [paletteOpen, paletteQuery, state.workspaces, activeWorkspace.id, state.bookmarks, history]);
 
   // Global Hotkeys (remappable + Ctrl+Tab FocusCarousel)
   useEffect(() => {
@@ -2236,16 +3550,22 @@ export const App: React.FC = () => {
       if (settingsOpen) return;
       const target = e.target as HTMLElement | null;
       const isEditable = Boolean(
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.isContentEditable)
       );
 
       if (e.key === 'Escape') {
-        if (frameExtMenu) {
+        if (updateModalOpen) {
+          setUpdateModalOpen(false);
+        } else if (frameExtMenu) {
           setFrameExtMenu(null);
         } else if (activeExtPopup) {
           closeExtensionPopup();
           setActiveExtPopup(null);
         } else if (carouselOpen) setCarouselOpen(false);
+        else if (canvasSwitcherOpen) setCanvasSwitcherOpen(false);
         else if (paletteOpen) setPaletteOpen(false);
         else if (bookmarksOpen) setBookmarksOpen(false);
         else if (bookmarkPromptNode) setBookmarkPromptNode(null);
@@ -2258,18 +3578,40 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Ctrl+Tab opens FocusCarousel / Grid Switcher over the current page
+      // Ctrl+Tab opens FocusCarousel in Focus / Split mode, or CanvasSwitcher in Canvas view
       if ((e.ctrlKey || e.metaKey) && e.key === 'Tab') {
-        if (activeWorkspace.nodes.some((n) => n.kind !== 'image')) {
-          e.preventDefault();
-          if (carouselOpen) setCarouselOpen(false);
-          else void openCarouselWithFreshPreviews();
+        e.preventDefault();
+        if (isInFocusMode) {
+          if (activeWorkspace.nodes.some((n) => n.kind !== 'image')) {
+            if (carouselOpen) setCarouselOpen(false);
+            else void openCarouselWithFreshPreviews();
+          }
+        } else {
+          setCanvasSwitcherOpen((v) => !v);
         }
+        return;
+      }
+
+      // Secondary standard Redo combo: Ctrl+Shift+Z (when not typing in an input)
+      if (
+        !isEditable &&
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'z' &&
+        state.hotkeys['toggle-frame-zoom']?.toLowerCase() !== 'ctrl+shift+z'
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleRedo();
         return;
       }
 
       const action = matchHotkeyEvent(e, state.hotkeys, isEditable);
       if (!action) return;
+
+      // Never hijack native text undo/redo inside inputs/textareas
+      if (isEditable && (action === 'undo' || action === 'redo')) return;
 
       e.preventDefault();
       e.stopPropagation();
@@ -2277,6 +3619,10 @@ export const App: React.FC = () => {
       if (action === 'command-palette') {
         setPaletteQuery('');
         setPaletteOpen((v) => !v);
+      } else if (action === 'undo') {
+        handleUndo();
+      } else if (action === 'redo') {
+        handleRedo();
       } else if (action === 'toggle-frame-zoom') {
         handleToggleZoomAtCursor(true);
       } else if (action === 'bookmarks-vault') {
@@ -2297,9 +3643,16 @@ export const App: React.FC = () => {
           updateCamera((c) => ({ ...c, zoom: 1 }));
         }
       } else if (action === 'toggle-focus') {
-        if (isInFocusMode) setFocusedNodeIds([]);
-        else if (selectedNodeId) setFocusedNodeIds([selectedNodeId]);
-        else if (activeWorkspace.nodes[0]) setFocusedNodeIds([activeWorkspace.nodes[0].id]);
+        if (isInFocusMode) {
+          setFocusedNodeIds([]);
+        } else {
+          const targetId =
+            zoomedNodeId ||
+            selectedNodeId ||
+            hoveredNodeIdRef.current ||
+            activeWorkspace.nodes[0]?.id;
+          if (targetId) enterFocusForNode(targetId);
+        }
       } else if (
         action === 'nav-left' ||
         action === 'nav-right' ||
@@ -2328,8 +3681,10 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
     settingsOpen,
+    updateModalOpen,
     activeExtPopup,
     carouselOpen,
+    canvasSwitcherOpen,
     paletteOpen,
     bookmarksOpen,
     bookmarkPromptNode,
@@ -2347,6 +3702,10 @@ export const App: React.FC = () => {
     handleSelectNode,
     handleToggleZoomAtCursor,
     handleResetFramePageZoom,
+    handleUndo,
+    handleRedo,
+    enterFocusForNode,
+    openCarouselWithFreshPreviews,
     showFrameZoomHud,
     framePageZoomHud,
     updateCamera,
@@ -2359,6 +3718,7 @@ export const App: React.FC = () => {
     folder: string;
     favicon?: string;
   }) => {
+    pushUndo('Save bookmark');
     setState((prev) => {
       const folders = prev.bookmarkFolders.includes(payload.folder)
         ? prev.bookmarkFolders
@@ -2456,13 +3816,15 @@ export const App: React.FC = () => {
         } as React.CSSProperties
       }
     >
-      {/* Layer 1: Base / Image + Blur */}
+      {/* Layer 1: Base / Image + Blur (transparent when Glass / Mica mode is active) */}
       <div
         className="bg-base-layer"
         style={{
-          backgroundColor: theme.bg,
+          backgroundColor: background.mode === 'mica' ? 'transparent' : theme.bg,
           backgroundImage:
-            background.mode === 'image' && background.imageUrl
+            background.mode === 'mica'
+              ? 'none'
+              : background.mode === 'image' && background.imageUrl
               ? `url("${background.imageUrl}")`
               : theme.glow,
           backgroundSize: background.mode === 'image' ? 'cover' : 'auto',
@@ -2497,67 +3859,226 @@ export const App: React.FC = () => {
       {/* Infinite Canvas */}
       <div
         ref={viewportRef}
-        className={`canvas-viewport ${isPanning ? 'panning' : ''}`}
+        className={`canvas-viewport ${isPanning ? 'panning' : ''} ${
+          selectionBox ? 'box-selecting' : ''
+        }`}
         onPointerDown={handleCanvasPointerDown}
         onContextMenu={handleCanvasContextMenu}
         onDragOver={handleCanvasDragOver}
         onDrop={handleCanvasDrop}
       >
-        {state.workspaces
-          .filter(
-            (ws) =>
-              mountedWorkspaceIds.includes(ws.id) ||
-              (hydrated && ws.id === activeWorkspace.id)
-          )
-          .map((ws) => {
-            const isWsActive = ws.id === activeWorkspace.id;
-            const wsFocusMode = isWsActive && isInFocusMode;
-            const wsDomFullscreen = isWsActive && Boolean(domFullscreenNodeId);
-            return (
-              <div
-                key={ws.id}
-                className={`canvas-world ${isWsActive ? 'workspace-active' : 'workspace-inactive'}`}
-                aria-hidden={!isWsActive}
-                style={
-                  wsFocusMode || wsDomFullscreen
-                    ? { transform: 'none' }
-                    : {
-                        transform: `translate3d(${ws.camera.x}px, ${ws.camera.y}px, 0) scale(${ws.camera.zoom})`,
-                      }
-                }
-              >
-                {isWsActive && !isInFocusMode && !wsDomFullscreen && (
-                  <ProvenanceArrows
-                    nodes={ws.nodes}
-                    edges={ws.edges}
-                    ancestorEdgeIds={lineage.ancestorEdgeIds}
-                    descendantEdgeIds={lineage.descendantEdgeIds}
-                    hasFocusedNode={Boolean(selectedNodeId)}
-                    accentColor={theme.accent}
-                  />
-                )}
+        {(() => {
+          const activeFocusMode = isInFocusMode;
+          const activeDomFs = Boolean(domFullscreenNodeId);
+          const isSingleFrameZoom =
+            Boolean(zoomedNodeId) && !activeFocusMode && !activeDomFs;
+          const overviewZoom =
+            !activeFocusMode && !activeDomFs && activeWorkspace.camera.zoom < 0.45;
+          const useOverviewComposite = overviewZoom || isSingleFrameZoom;
+          const selSet = new Set<string>(selectedNodeIds);
+          if (selectedNodeId) selSet.add(selectedNodeId);
+          const validActiveSplitIds = (activeWorkspace.savedSplitNodeIds || []).filter((sid) =>
+            activeWorkspace.nodes.some((n) => n.id === sid)
+          );
+          const inSplitSet = new Set<string>(
+            validActiveSplitIds.length >= 2 ? validActiveSplitIds : []
+          );
 
-                {ws.nodes.map((node) => {
-                  const splitIdx = isWsActive ? focusedNodeIds.indexOf(node.id) : -1;
-                  const isNodeDomFs = wsDomFullscreen && domFullscreenNodeId === node.id;
-                  const hiddenByFocus =
-                    (wsDomFullscreen && !isNodeDomFs) ||
-                    (!wsDomFullscreen && wsFocusMode && splitIdx === -1);
-                  const frameIsActive = isWsActive && !hiddenByFocus;
-                  const isBookmarked = state.bookmarks.some((b) => b.url === node.url);
+          const isMultiSelectIdle =
+            Boolean(selectionBox) || (selectedNodeIds.length > 1 && !draggingNodeId);
+
+          let compositedSet: Set<string>;
+          if (glideFrozenCompositedIds !== null && !activeFocusMode && !activeDomFs) {
+            compositedSet = glideFrozenCompositedIds;
+          } else {
+            compositedSet = new Set<string>();
+            if (useOverviewComposite) {
+              for (const n of activeWorkspace.nodes) {
+                const isSel = selSet.has(n.id);
+                const keepCompositedDespiteSel = isMultiSelectIdle && overviewZoom;
+                const isZoomTarget = zoomedNodeId === n.id;
+                const isAud = Boolean(audibleMap[n.id]);
+                const isWarm = Boolean(warmingNodeIds[n.id]);
+                if (n.kind === 'image') {
+                  if (
+                    (!isSel || keepCompositedDespiteSel) &&
+                    !isZoomTarget &&
+                    draggingNodeId !== n.id
+                  ) {
+                    compositedSet.add(n.id);
+                  }
+                } else if (
+                  Boolean(getFrameBitmap(n.id)) &&
+                  !n.keepAlive &&
+                  !isWarm &&
+                  !isAud &&
+                  (!isSel || keepCompositedDespiteSel) &&
+                  !isZoomTarget &&
+                  draggingNodeId !== n.id
+                ) {
+                  compositedSet.add(n.id);
+                }
+              }
+            }
+          }
+          latestCompositedSetRef.current = compositedSet;
+          const drawArrowsOnCanvas =
+            overviewZoom && compositedSet.size > 0 && !draggingNodeId;
+          const overviewCam = isDirectCameraActiveRef.current
+            ? cameraRef.current
+            : activeWorkspace.camera;
+
+          return (
+            <>
+              <CanvasOverviewLayer
+                ref={overviewLayerRef}
+                nodes={activeWorkspace.nodes}
+                edges={activeWorkspace.edges}
+                camera={overviewCam}
+                compositedIds={compositedSet}
+                selectedIds={selSet}
+                inSplitIds={inSplitSet}
+                ancestorEdgeIds={lineage.ancestorEdgeIds}
+                descendantEdgeIds={lineage.descendantEdgeIds}
+                hasFocusedNode={Boolean(selectedNodeId)}
+                drawArrows={drawArrowsOnCanvas}
+                accentColor={theme.accent}
+                isWorkspacePrivate={Boolean(activeWorkspace.isPrivate)}
+                snapshotVersion={snapshotVersion}
+              />
+              {state.workspaces
+                .filter(
+                  (ws) =>
+                    mountedWorkspaceIds.includes(ws.id) ||
+                    (hydrated && ws.id === activeWorkspace.id)
+                )
+                .map((ws) => {
+                  const isWsActive = ws.id === activeWorkspace.id;
+                  const wsFocusMode = isWsActive && isInFocusMode;
+                  const wsDomFullscreen = isWsActive && Boolean(domFullscreenNodeId);
+                  const vpW = viewportRef.current?.clientWidth || window.innerWidth;
+                  const vpH = viewportRef.current?.clientHeight || window.innerHeight;
+                  const safeZoom = Math.max(0.1, ws.camera.zoom);
+                  const cullMargin = 120 / safeZoom;
+                  const viewLeft = -ws.camera.x / safeZoom - cullMargin;
+                  const viewTop = -ws.camera.y / safeZoom - cullMargin;
+                  const viewRight = (vpW - ws.camera.x) / safeZoom + cullMargin;
+                  const viewBottom = (vpH - ws.camera.y) / safeZoom + cullMargin;
+                  const pauseZoomedOut =
+                    isWsActive &&
+                    !wsFocusMode &&
+                    !wsDomFullscreen &&
+                    ws.camera.zoom < 0.45;
+                  const isWsSingleFrameZoom =
+                    isWsActive &&
+                    !wsFocusMode &&
+                    !wsDomFullscreen &&
+                    Boolean(zoomedNodeId);
+
+                  const renderCam =
+                    isWsActive && isDirectCameraActiveRef.current ? cameraRef.current : ws.camera;
 
                   return (
-                    <CanvasFrame
-                      key={node.id}
-                      node={node}
-                      preview={isWsActive && overlayBlocking ? thumbnails[node.id] : undefined}
-                      zoom={ws.camera.zoom}
-                      isActive={frameIsActive}
-                      isHidden={hiddenByFocus}
-                      isSelected={
-                        isWsActive &&
-                        (selectedNodeId === node.id || selectedNodeIds.includes(node.id))
+                    <div
+                      key={ws.id}
+                      ref={isWsActive ? activeWorldRef : undefined}
+                      className={`canvas-world ${isWsActive ? 'workspace-active' : 'workspace-inactive'}`}
+                      aria-hidden={!isWsActive}
+                      style={
+                        wsFocusMode || wsDomFullscreen
+                          ? { transform: 'none' }
+                          : {
+                              transform: `translate3d(${renderCam.x}px, ${renderCam.y}px, 0) scale(${renderCam.zoom})`,
+                            }
                       }
+                    >
+                      {isWsActive && !isInFocusMode && !wsDomFullscreen && !drawArrowsOnCanvas && (
+                        <ProvenanceArrows
+                          nodes={ws.nodes}
+                          edges={ws.edges}
+                          ancestorEdgeIds={lineage.ancestorEdgeIds}
+                          descendantEdgeIds={lineage.descendantEdgeIds}
+                          hasFocusedNode={Boolean(selectedNodeId)}
+                          accentColor={theme.accent}
+                        />
+                      )}
+                      {isWsActive && !wsFocusMode && !wsDomFullscreen && (
+                        <>
+                          <div
+                            ref={snapGuideXRef}
+                            className="canvas-snap-guide"
+                            style={{ display: 'none' }}
+                            aria-hidden="true"
+                          />
+                          <div
+                            ref={snapGuideYRef}
+                            className="canvas-snap-guide"
+                            style={{ display: 'none' }}
+                            aria-hidden="true"
+                          />
+                        </>
+                      )}
+
+                      {ws.nodes.map((node) => {
+                        const splitIdx = isWsActive ? focusedNodeIds.indexOf(node.id) : -1;
+                        const isNodeDomFs = wsDomFullscreen && domFullscreenNodeId === node.id;
+                        const hiddenByFocus =
+                          (wsDomFullscreen && !isNodeDomFs) ||
+                          (!wsDomFullscreen && wsFocusMode && splitIdx === -1);
+                        const isNodeAudible = Boolean(audibleMap[node.id]);
+                        const isNodeSelected =
+                          isWsActive &&
+                          (selectedNodeId === node.id || selectedNodeIds.includes(node.id));
+                        const isNodeZoomTarget = isWsActive && zoomedNodeId === node.id;
+                        const isNodeWarming = Boolean(warmingNodeIds[node.id]);
+                        const snapshot = thumbnails[node.id];
+                        const hasBitmap = Boolean(getFrameBitmap(node.id));
+                        const hasSnapshot = hasBitmap || Boolean(snapshot);
+                        const isInViewport =
+                          wsFocusMode ||
+                          wsDomFullscreen ||
+                          (node.x + node.width >= viewLeft &&
+                            node.x <= viewRight &&
+                            node.y + node.height >= viewTop &&
+                            node.y - 60 <= viewBottom);
+
+                        // Freeze wake/pause transitions during camera glides; outside glides, never wake
+                        // on passive hover and only wake the target frame when zoomed into a single frame.
+                        const shouldPause =
+                          isWsActive &&
+                          !hiddenByFocus &&
+                          node.kind !== 'image' &&
+                          (glideFrozenCompositedIds !== null
+                            ? glideFrozenCompositedIds.has(node.id)
+                            : hasSnapshot &&
+                              !node.keepAlive &&
+                              !isNodeWarming &&
+                              !isNodeAudible &&
+                              (!isNodeSelected || (isMultiSelectIdle && pauseZoomedOut)) &&
+                              !isNodeZoomTarget &&
+                              (pauseZoomedOut || isWsSingleFrameZoom || !isInViewport));
+                        const isBgWarming = isWsActive && Boolean(bgWarmingActiveIds[node.id]);
+                        const frameIsActive =
+                          (isWsActive && !hiddenByFocus && !shouldPause) || isBgWarming;
+                        const isCanvasComposited = isWsActive && compositedSet.has(node.id);
+                        const isBookmarked = state.bookmarks.some((b) => b.url === node.url);
+
+                        return (
+                          <CanvasFrame
+                            key={node.id}
+                            node={node}
+                            preview={undefined}
+                            snapshot={isWsActive ? snapshot : undefined}
+                            hasBitmap={isWsActive && hasBitmap}
+                            zoom={ws.camera.zoom}
+                            isActive={frameIsActive}
+                            isPaused={shouldPause && !isBgWarming}
+                            canvasComposited={isCanvasComposited}
+                            deferMount={shouldPause && !bgBootedIds[node.id]}
+                            isHidden={hiddenByFocus}
+                            isSelected={isNodeSelected}
+                            isZoomFocused={isNodeZoomTarget}
+                            isInSavedSplit={isWsActive && inSplitSet.has(node.id)}
                       isInLineage={isWsActive && lineage.lineageNodeIds.has(node.id)}
                       hasSelection={isWsActive && Boolean(selectedNodeId)}
                       isAudible={Boolean(audibleMap[node.id])}
@@ -2574,6 +4095,18 @@ export const App: React.FC = () => {
                       isPrivate={Boolean(ws.isPrivate || node.isPrivate)}
                       pageZoomHud={isWsActive ? framePageZoomHud[node.id] || null : null}
                       onResetPageZoom={handleResetFramePageZoom}
+                      onToggleKeepAlive={(id) => {
+                        pushUndo('Toggle keep frame alive');
+                        setState((prev) => ({
+                          ...prev,
+                          workspaces: prev.workspaces.map((w) => ({
+                            ...w,
+                            nodes: w.nodes.map((n) =>
+                              n.id === id ? { ...n, keepAlive: !n.keepAlive } : n
+                            ),
+                          })),
+                        }));
+                      }}
                       onHoverChange={(id, hovered) => {
                         if (hovered) {
                           hoveredNodeIdRef.current = id;
@@ -2587,6 +4120,7 @@ export const App: React.FC = () => {
                       onDragPointerMove={handleFrameDragPointerMove}
                       onDragEnd={handleFrameDragEnd}
                       onFaviconDragStart={handleFaviconDragStart}
+                      onResizeStart={handleResizeStart}
                       onResize={handleResizeNode}
                       onNavigate={(id, raw) => {
                         const url = normalizeUserInputToUrl(
@@ -2605,11 +4139,14 @@ export const App: React.FC = () => {
                           animateZoom: true,
                         })
                       }
-                      onToggleFullscreen={(id) =>
-                        setFocusedNodeIds((prev) =>
-                          prev.includes(id) ? prev.filter((x) => x !== id) : [id]
-                        )
-                      }
+                      onToggleFullscreen={(id) => {
+                        if (isInFocusMode) {
+                          setFocusedNodeIds([]);
+                        } else {
+                          enterFocusForNode(id);
+                        }
+                      }}
+                      onRemoveFromSplit={handleRemoveFromSplit}
                       onZoomFitToggle={handleZoomFitToggle}
                       onClose={handleCloseNode}
                     />
@@ -2618,6 +4155,9 @@ export const App: React.FC = () => {
               </div>
             );
           })}
+            </>
+          );
+        })()}
 
         {selectionBox && (
           <div
@@ -2694,61 +4234,8 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Top Workspace Switcher Pill (or Split Switcher + Downloads in Focus Mode) */}
-      {isInFocusMode ? (
-        <div
-          className="workspace-pill-wrap focus-topbar-group"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <button
-            className="workspace-pill"
-            onClick={() => void openCarouselWithFreshPreviews()}
-            title="Switch or drag frames into split screen (Ctrl+Tab)"
-          >
-            <Columns2 size={14} />
-            <span>
-              {focusedNodeIds.length > 1
-                ? `${focusedNodeIds.length}-Way Split`
-                : 'Focus Mode'}
-            </span>
-            <kbd className="mini-kbd">Ctrl+Tab</kbd>
-          </button>
-          <button
-            type="button"
-            className={`focus-dl-btn ${activeDownloadInfo.active ? 'dl-active' : ''}`}
-            onClick={() => setDownloadsOpen(true)}
-            title={
-              activeDownloadInfo.active
-                ? `Downloads (${activeDownloadInfo.progress}%)`
-                : 'Downloads'
-            }
-          >
-            {activeDownloadInfo.active && (
-              <svg
-                className="dl-progress-ring"
-                viewBox="0 0 34 34"
-                aria-hidden="true"
-              >
-                <path
-                  d="M 17 1 A 16 16 0 1 1 16.999 1 Z"
-                  pathLength={100}
-                  className="dl-ring-track"
-                />
-                <path
-                  d="M 17 1 A 16 16 0 1 1 16.999 1 Z"
-                  pathLength={100}
-                  className="dl-ring-fill"
-                  style={{
-                    strokeDasharray: 100,
-                    strokeDashoffset: 100 - Math.max(2, activeDownloadInfo.progress),
-                  }}
-                />
-              </svg>
-            )}
-            <Download size={15} />
-          </button>
-        </div>
-      ) : (
+      {/* Top Workspace Switcher Pill (hidden in Focus / Split mode so frame headers stay unobstructed) */}
+      {!isInFocusMode && (
         <WorkspacePill
           workspaces={state.workspaces}
           activeWorkspace={activeWorkspace}
@@ -2763,6 +4250,7 @@ export const App: React.FC = () => {
             setState((prev) => ({ ...prev, activeWorkspaceId: id }));
           }}
           onCreateWorkspace={(name, icon, wsTheme, isPrivate) => {
+            pushUndo(`Create canvas "${name}"`);
             const id = `space-${Date.now()}`;
             setState((prev) => ({
               ...prev,
@@ -2784,6 +4272,7 @@ export const App: React.FC = () => {
             }));
           }}
           onUpdateWorkspace={(id, patch) => {
+            pushUndo('Edit canvas');
             setState((prev) => ({
               ...prev,
               workspaces: prev.workspaces.map((w) =>
@@ -2803,6 +4292,7 @@ export const App: React.FC = () => {
             extToastTimerRef.current = window.setTimeout(() => setExtToast(null), 3500);
           }}
           onDeleteWorkspace={(id) => {
+            pushUndo('Delete canvas');
             setState((prev) => {
               if (prev.workspaces.length <= 1) return prev;
               const rem = prev.workspaces.filter((w) => w.id !== id);
@@ -2829,8 +4319,9 @@ export const App: React.FC = () => {
             handleSelectNode(node.id);
             const rect = viewportRef.current?.getBoundingClientRect();
             if (rect) {
-              updateCamera(() =>
-                computeZoomFitNodeCamera(node, rect.width, rect.height)
+              animateCameraTo(
+                computeZoomFitNodeCamera(node, rect.width, rect.height),
+                380
               );
               setZoomedNodeId(node.id);
             }
@@ -3032,6 +4523,7 @@ export const App: React.FC = () => {
       {/* Ctrl+Tab Focus Carousel & Split-Screen Switcher */}
       <FocusCarousel
         isOpen={carouselOpen}
+        defaultViewMode={state.defaultSwitcherView || 'carousel'}
         nodes={carouselNodes}
         focusedNodeIds={focusedNodeIds}
         thumbnails={thumbnails}
@@ -3044,25 +4536,92 @@ export const App: React.FC = () => {
         onClose={() => setCarouselOpen(false)}
       />
 
+      {/* Ctrl+Tab Canvas Switcher (Canvas View) */}
+      <CanvasSwitcher
+        isOpen={canvasSwitcherOpen}
+        workspaces={state.workspaces}
+        activeWorkspaceId={activeWorkspace.id}
+        onSelectWorkspace={(id) => {
+          setSelectedNodeId(null);
+          setSelectedNodeIds([]);
+          setZoomedNodeId(null);
+          setFocusedNodeIds([]);
+          setState((prev) => ({ ...prev, activeWorkspaceId: id }));
+          setCanvasSwitcherOpen(false);
+        }}
+        onClose={() => setCanvasSwitcherOpen(false)}
+      />
+
       {/* Command Palette */}
-      {paletteOpen && (
+      {paletteOpen && (() => {
+        const submitPaletteItem = (
+          explicitItem?: (typeof paletteSuggestions)[number] | null
+        ) => {
+          const pickedItem =
+            explicitItem !== undefined
+              ? explicitItem
+              : paletteActiveIdx >= 0
+              ? paletteSuggestions[paletteActiveIdx]
+              : paletteSuggestions.find((s) => s.kind === 'frame') || null;
+
+          if (pickedItem?.kind === 'frame' && pickedItem.nodeId && pickedItem.workspaceId) {
+            const targetWs = state.workspaces.find((w) => w.id === pickedItem.workspaceId);
+            const targetNode = targetWs?.nodes.find((n) => n.id === pickedItem.nodeId);
+            if (targetWs && targetNode) {
+              setPalettePrivate(false);
+              setPaletteOpen(false);
+              const rect = viewportRef.current?.getBoundingClientRect();
+              const vw = rect?.width || window.innerWidth;
+              const vh = rect?.height || window.innerHeight;
+              const targetCam = computeZoomFitNodeCamera(targetNode, vw, vh);
+
+              if (targetWs.id !== activeWorkspace.id) {
+                cancelWheelZoomAnim();
+                cameraRef.current = targetCam;
+                setFocusedNodeIds([]);
+                setSelectedNodeIds([targetNode.id]);
+                setSelectedNodeId(targetNode.id);
+                setZoomedNodeId(targetNode.id);
+                setState((prev) => ({
+                  ...prev,
+                  activeWorkspaceId: targetWs.id,
+                  workspaces: prev.workspaces.map((w) =>
+                    w.id === targetWs.id ? { ...w, camera: targetCam } : w
+                  ),
+                }));
+                window.setTimeout(() => focusFrameWebview(targetNode.id), 220);
+              } else if (isInFocusMode) {
+                setFocusedNodeIds([targetNode.id]);
+                setSelectedNodeId(targetNode.id);
+                window.setTimeout(() => focusFrameWebview(targetNode.id), 120);
+              } else {
+                handleSelectNode(targetNode.id);
+                setZoomedNodeId(targetNode.id);
+                animateCameraTo(targetCam, 380);
+                window.setTimeout(() => focusFrameWebview(targetNode.id), 430);
+              }
+              return;
+            }
+          }
+
+          const picked = pickedItem ? pickedItem.value : paletteQuery.trim();
+          if (!picked) return;
+          createFrame(picked, undefined, {
+            zoomFit: true,
+            isPrivate: palettePrivate || Boolean(activeWorkspace.isPrivate),
+          });
+          setPalettePrivate(false);
+          setPaletteOpen(false);
+        };
+
+        return (
         <div className="modal-backdrop" onPointerDown={() => setPaletteOpen(false)}>
           <div className="command-palette" onPointerDown={(e) => e.stopPropagation()}>
             <form
               className="palette-row"
               onSubmit={(e) => {
                 e.preventDefault();
-                const picked =
-                  paletteActiveIdx >= 0 && paletteSuggestions[paletteActiveIdx]
-                    ? paletteSuggestions[paletteActiveIdx].value
-                    : paletteQuery.trim();
-                if (!picked) return;
-                createFrame(picked, undefined, {
-                  zoomFit: true,
-                  isPrivate: palettePrivate || Boolean(activeWorkspace.isPrivate),
-                });
-                setPalettePrivate(false);
-                setPaletteOpen(false);
+                submitPaletteItem();
               }}
             >
               <Search size={17} />
@@ -3072,7 +4631,11 @@ export const App: React.FC = () => {
                 value={paletteQuery}
                 onChange={(e) => setPaletteQuery(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'ArrowDown' && paletteSuggestions.length > 0) {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    submitPaletteItem();
+                  } else if (e.key === 'ArrowDown' && paletteSuggestions.length > 0) {
                     e.preventDefault();
                     setPaletteActiveIdx((idx) => (idx + 1) % paletteSuggestions.length);
                   } else if (e.key === 'ArrowUp' && paletteSuggestions.length > 0) {
@@ -3112,19 +4675,19 @@ export const App: React.FC = () => {
                       idx === paletteActiveIdx ? 'active' : ''
                     }`}
                     onMouseEnter={() => setPaletteActiveIdx(idx)}
-                    onClick={() => {
-                      createFrame(item.value, undefined, {
-                        zoomFit: true,
-                        isPrivate: palettePrivate || Boolean(activeWorkspace.isPrivate),
-                      });
-                      setPalettePrivate(false);
-                      setPaletteOpen(false);
-                    }}
+                    onClick={() => submitPaletteItem(item)}
                   >
                     <span className="palette-suggestion-icon">
-                      <Search size={14} />
+                      {item.kind === 'frame' && item.favicon ? (
+                        <img src={item.favicon} alt="" />
+                      ) : item.kind === 'frame' ? (
+                        <Globe size={14} />
+                      ) : (
+                        <Search size={14} />
+                      )}
                     </span>
                     <span className="palette-suggestion-text">{item.label}</span>
+                    {item.badge && <span className="palette-open-badge">{item.badge}</span>}
                     {item.sub && <span className="palette-suggestion-sub">{item.sub}</span>}
                   </button>
                 ))}
@@ -3132,7 +4695,8 @@ export const App: React.FC = () => {
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Bookmark Folder Prompt */}
       <BookmarkPromptModal
@@ -3160,12 +4724,13 @@ export const App: React.FC = () => {
         folders={state.bookmarkFolders}
         onOpenUrl={(url) => createFrame(url)}
         onAddBookmark={saveBookmark}
-        onDeleteBookmark={(id) =>
+        onDeleteBookmark={(id) => {
+          pushUndo('Delete bookmark');
           setState((prev) => ({
             ...prev,
             bookmarks: prev.bookmarks.filter((b) => b.id !== id),
-          }))
-        }
+          }));
+        }}
         onMoveBookmark={(id, folder) =>
           setState((prev) => ({
             ...prev,
@@ -3532,7 +5097,20 @@ export const App: React.FC = () => {
         defaultFrameHeight={state.defaultFrameHeight ?? DEFAULT_CARD_HEIGHT}
         matchWindowAspectRatio={Boolean(state.matchWindowAspectRatio)}
         hideMinimap={Boolean(state.hideMinimap)}
+        defaultSwitcherView={state.defaultSwitcherView || 'carousel'}
         hotkeys={state.hotkeys}
+        updateResult={updateResult}
+        checkingUpdates={checkingUpdates}
+        onCheckForUpdates={() => void runUpdateCheck(false, true)}
+        onOpenUpdateModal={() => {
+          setSettingsOpen(false);
+          setUpdateModalOpen(true);
+        }}
+        onDownloadUpdate={(upd) => void handleDownloadUpdate(upd)}
+        onOpenExternalUrl={(url) => {
+          setSettingsOpen(false);
+          createFrame(url, undefined, { zoomFit: true, animateZoom: true });
+        }}
         onUpdateBackground={(patch: Partial<CanvasBackgroundSettings>) =>
           setState((prev) => ({ ...prev, background: { ...prev.background, ...patch } }))
         }
@@ -3556,6 +5134,9 @@ export const App: React.FC = () => {
         onToggleHideMinimap={(hidden) =>
           setState((prev) => ({ ...prev, hideMinimap: hidden }))
         }
+        onUpdateDefaultSwitcherView={(view) =>
+          setState((prev) => ({ ...prev, defaultSwitcherView: view }))
+        }
         onToggleForceDarkSites={(enabled) => {
           setState((prev) => ({ ...prev, forceDarkSites: enabled }));
           for (const ws of state.workspaces) {
@@ -3576,6 +5157,23 @@ export const App: React.FC = () => {
           setState((prev) => ({ ...prev, hotkeys: { ...DEFAULT_HOTKEYS } }))
         }
         onClose={() => setSettingsOpen(false)}
+      />
+
+      {/* GitHub Releases Update Prompt Modal */}
+      <UpdateModal
+        isOpen={updateModalOpen}
+        update={updateResult?.status === 'update-available' ? updateResult : null}
+        downloading={downloadingUpdate}
+        onDownloadUpdate={(upd) => void handleDownloadUpdate(upd)}
+        onOpenReleasePage={(url) => {
+          setUpdateModalOpen(false);
+          createFrame(url, undefined, { zoomFit: true, animateZoom: true });
+        }}
+        onSkipVersion={(ver) => {
+          setState((prev) => ({ ...prev, dismissedUpdateVersion: ver }));
+          setUpdateModalOpen(false);
+        }}
+        onClose={() => setUpdateModalOpen(false)}
       />
     </div>
   );

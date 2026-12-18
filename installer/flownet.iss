@@ -1,8 +1,8 @@
-; Flownet Spatial Canvas Browser (Gecko Edition) — Windows Installer Script
+﻿; Flownet Spatial Canvas Browser (Gecko Edition) â€” Windows Installer Script
 
 #define MyAppName "Flownet"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.2"
+  #define MyAppVersion "1.0.3"
 #endif
 #define MyAppPublisher "Flownet"
 #define MyAppExeName "Flownet.exe"

@@ -377,6 +377,192 @@ export function emitBridgeEvent(event: string, payload: unknown): void {
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 let activeContextMenuEl: HTMLDivElement | null = null;
 
+interface CanvasMenuWorkspaceInfo {
+  id: string;
+  name: string;
+  icon: string;
+  isPrivate?: boolean;
+}
+
+interface FrameContextInfo {
+  activeWorkspaceId: string;
+  workspaces: CanvasMenuWorkspaceInfo[];
+  keepAlive: boolean;
+  inSavedSplit: boolean;
+  branchNodeIds: string[];
+  wholeBranchNodeIds: string[];
+  selectedNodeIds: string[];
+}
+
+function getFrameContextInfo(frameId?: string): FrameContextInfo {
+  const w = window as unknown as {
+    __flownetGetFrameContextInfo?: (id?: string) => FrameContextInfo;
+    __flownetGetWorkspaces?: () => CanvasMenuWorkspaceInfo[];
+    __flownetGetFrameKeepAlive?: (id: string) => boolean;
+  };
+  if (typeof w.__flownetGetFrameContextInfo === 'function') {
+    return w.__flownetGetFrameContextInfo(frameId);
+  }
+  return {
+    activeWorkspaceId: '',
+    workspaces: typeof w.__flownetGetWorkspaces === 'function' ? w.__flownetGetWorkspaces() : [],
+    keepAlive: frameId && typeof w.__flownetGetFrameKeepAlive === 'function'
+      ? w.__flownetGetFrameKeepAlive(frameId)
+      : false,
+    inSavedSplit: false,
+    branchNodeIds: [],
+    wholeBranchNodeIds: [],
+    selectedNodeIds: [],
+  };
+}
+
+function appendCanvasSubmenu(
+  menu: HTMLDivElement,
+  label: string,
+  menuX: number,
+  workspaces: CanvasMenuWorkspaceInfo[],
+  onPickWorkspace: (workspaceId: string) => void,
+  onCreateNew: (isPrivate: boolean) => void
+): void {
+  const subWrap = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+  subWrap.style.cssText = 'position: relative; width: 100%;';
+
+  const subTrigger = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+  subTrigger.type = 'button';
+  subTrigger.style.cssText = `
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    text-align: left;
+    padding: 7px 10px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #f3f4f6;
+    font-size: 13px;
+    cursor: pointer;
+    white-space: nowrap;
+  `;
+  const subLabel = document.createElementNS(HTML_NS, 'span') as HTMLSpanElement;
+  subLabel.textContent = label;
+  const subArrow = document.createElementNS(HTML_NS, 'span') as HTMLSpanElement;
+  subArrow.textContent = '▸';
+  subArrow.style.cssText = 'color: #9ca3af; font-size: 11px; margin-left: 12px;';
+  subTrigger.append(subLabel, subArrow);
+
+  const openLeft = menuX + 470 > window.innerWidth;
+  const subBridge = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+  subBridge.style.cssText = `
+    display: none;
+    position: absolute;
+    top: -6px;
+    ${openLeft ? 'right: 100%; padding-right: 6px;' : 'left: 100%; padding-left: 6px;'}
+    z-index: 1000000;
+  `;
+  const subMenu = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+  subMenu.style.cssText = `
+    min-width: 210px;
+    max-width: 280px;
+    max-height: 320px;
+    overflow-y: auto;
+    background: rgba(18, 20, 30, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 10px;
+    padding: 5px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.7);
+  `;
+  subBridge.appendChild(subMenu);
+
+  const addSubItem = (
+    itemLabel: string,
+    onClick: () => void,
+    color = '#f3f4f6',
+    hoverBg = 'rgba(124, 140, 255, 0.24)'
+  ) => {
+    const b = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+    b.type = 'button';
+    b.textContent = itemLabel;
+    b.style.cssText = `
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 7px 10px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: ${color};
+      font-size: 13px;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    `;
+    b.addEventListener('mouseenter', () => {
+      b.style.background = hoverBg;
+    });
+    b.addEventListener('mouseleave', () => {
+      b.style.background = 'transparent';
+    });
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeFlownetContextMenu();
+      onClick();
+    });
+    subMenu.appendChild(b);
+  };
+
+  for (const ws of workspaces) {
+    const tag = ws.isPrivate ? ' (Private)' : '';
+    addSubItem(
+      `${ws.icon} ${ws.name}${tag}`,
+      () => onPickWorkspace(ws.id),
+      ws.isPrivate ? '#d8b4fe' : '#f3f4f6',
+      ws.isPrivate ? 'rgba(168, 85, 247, 0.24)' : 'rgba(124, 140, 255, 0.24)'
+    );
+  }
+
+  if (workspaces.length > 0) {
+    const subSep = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+    subSep.style.cssText = 'height: 1px; background: rgba(255,255,255,0.1); margin: 4px 6px;';
+    subMenu.appendChild(subSep);
+  }
+
+  addSubItem('+ New Canvas', () => onCreateNew(false));
+  addSubItem(
+    '+ New Private Canvas',
+    () => onCreateNew(true),
+    '#d8b4fe',
+    'rgba(168, 85, 247, 0.24)'
+  );
+
+  let closeSubTimer: number | null = null;
+  const openSub = () => {
+    if (closeSubTimer !== null) {
+      window.clearTimeout(closeSubTimer);
+      closeSubTimer = null;
+    }
+    subTrigger.style.background = 'rgba(124, 140, 255, 0.24)';
+    subBridge.style.display = 'block';
+  };
+  const scheduleCloseSub = () => {
+    if (closeSubTimer !== null) window.clearTimeout(closeSubTimer);
+    closeSubTimer = window.setTimeout(() => {
+      closeSubTimer = null;
+      subTrigger.style.background = 'transparent';
+      subBridge.style.display = 'none';
+    }, 220);
+  };
+
+  subWrap.addEventListener('mouseenter', openSub);
+  subWrap.addEventListener('mouseleave', scheduleCloseSub);
+  subBridge.addEventListener('mouseenter', openSub);
+  subBridge.addEventListener('mouseleave', scheduleCloseSub);
+
+  subWrap.append(subTrigger, subBridge);
+  menu.appendChild(subWrap);
+}
+
 function closeFlownetContextMenu(): void {
   if (activeContextMenuEl) {
     activeContextMenuEl.remove();
@@ -710,6 +896,239 @@ function showFlownetContextMenu(
     const u = browser.currentURI?.spec || '';
     if (u) navigator.clipboard?.writeText(u).catch(() => {});
   });
+  addSep();
+  const ctxInfo = getFrameContextInfo(id);
+  const otherWorkspaces = ctxInfo.workspaces.filter((ws) => ws.id !== ctxInfo.activeWorkspaceId);
+
+  if (ctxInfo.selectedNodeIds.length > 1) {
+    const moveIds = [...ctxInfo.selectedNodeIds];
+    appendCanvasSubmenu(
+      menu,
+      `Move ${moveIds.length} Selected Frames to Canvas`,
+      x,
+      otherWorkspaces,
+      (workspaceId) => {
+        emitBridgeEvent('move-frames-to-workspace', {
+          nodeIds: moveIds,
+          workspaceId,
+          label: `${moveIds.length} frames`,
+        });
+      },
+      (isPrivate) => {
+        emitBridgeEvent('move-frames-to-workspace', {
+          nodeIds: moveIds,
+          createNewCanvas: true,
+          isPrivate,
+          label: `${moveIds.length} frames`,
+        });
+      }
+    );
+  }
+
+  if (ctxInfo.branchNodeIds.length > 1) {
+    const branchIds = [...ctxInfo.branchNodeIds];
+    appendCanvasSubmenu(
+      menu,
+      `Move Branch (${branchIds.length} frames) to Canvas`,
+      x,
+      otherWorkspaces,
+      (workspaceId) => {
+        emitBridgeEvent('move-frames-to-workspace', {
+          nodeIds: branchIds,
+          workspaceId,
+          rootId: id,
+          label: `branch (${branchIds.length} frames)`,
+        });
+      },
+      (isPrivate) => {
+        emitBridgeEvent('move-frames-to-workspace', {
+          nodeIds: branchIds,
+          createNewCanvas: true,
+          isPrivate,
+          rootId: id,
+          label: `branch (${branchIds.length} frames)`,
+        });
+      }
+    );
+  }
+
+  if (ctxInfo.wholeBranchNodeIds.length > 1) {
+    const wholeIds = [...ctxInfo.wholeBranchNodeIds];
+    const selBranchBtn = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+    selBranchBtn.type = 'button';
+    selBranchBtn.textContent = `Select Branch (${wholeIds.length} frames)`;
+    selBranchBtn.style.cssText = `
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 7px 10px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: #f3f4f6;
+      font-size: 13px;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    `;
+    selBranchBtn.addEventListener('mouseenter', () => {
+      selBranchBtn.style.background = 'rgba(124, 140, 255, 0.24)';
+    });
+    selBranchBtn.addEventListener('mouseleave', () => {
+      selBranchBtn.style.background = 'transparent';
+    });
+    selBranchBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeFlownetContextMenu();
+      emitBridgeEvent('select-frames', { nodeIds: wholeIds });
+    });
+    menu.appendChild(selBranchBtn);
+  }
+
+  if (
+    ctxInfo.selectedNodeIds.length > 1 ||
+    ctxInfo.branchNodeIds.length > 1 ||
+    ctxInfo.wholeBranchNodeIds.length > 1
+  ) {
+    addSep();
+  }
+
+  const isKeepAlive = ctxInfo.keepAlive;
+  const keepBtn = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+  keepBtn.type = 'button';
+  keepBtn.textContent = isKeepAlive ? '✓ Keep Frame Alive' : 'Keep Frame Alive';
+  keepBtn.style.cssText = `
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 7px 10px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: ${isKeepAlive ? '#34d399' : '#f3f4f6'};
+    font-size: 13px;
+    font-weight: ${isKeepAlive ? '600' : '400'};
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  `;
+  keepBtn.addEventListener('mouseenter', () => {
+    keepBtn.style.background = isKeepAlive
+      ? 'rgba(52, 211, 153, 0.2)'
+      : 'rgba(124, 140, 255, 0.24)';
+  });
+  keepBtn.addEventListener('mouseleave', () => {
+    keepBtn.style.background = 'transparent';
+  });
+  keepBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeFlownetContextMenu();
+    emitBridgeEvent('toggle-frame-keep-alive', { id });
+  });
+  menu.appendChild(keepBtn);
+
+  if (ctxInfo.inSavedSplit) {
+    const removeSplitBtn = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+    removeSplitBtn.type = 'button';
+    removeSplitBtn.textContent = 'Remove from Split';
+    removeSplitBtn.style.cssText = `
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 7px 10px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: #fca5a5;
+      font-size: 13px;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    `;
+    removeSplitBtn.addEventListener('mouseenter', () => {
+      removeSplitBtn.style.background = 'rgba(239, 68, 68, 0.2)';
+    });
+    removeSplitBtn.addEventListener('mouseleave', () => {
+      removeSplitBtn.style.background = 'transparent';
+    });
+    removeSplitBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeFlownetContextMenu();
+      emitBridgeEvent('remove-frame-from-split', { id });
+    });
+    menu.appendChild(removeSplitBtn);
+  }
+
+  addSep();
+
+  if (ctxInfo.selectedNodeIds.length > 1) {
+    const delSelectedIds = [...ctxInfo.selectedNodeIds];
+    const delSelBtn = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+    delSelBtn.type = 'button';
+    delSelBtn.textContent = `Delete ${delSelectedIds.length} Selected Frames`;
+    delSelBtn.style.cssText = `
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 7px 10px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: #fca5a5;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    `;
+    delSelBtn.addEventListener('mouseenter', () => {
+      delSelBtn.style.background = 'rgba(239, 68, 68, 0.22)';
+    });
+    delSelBtn.addEventListener('mouseleave', () => {
+      delSelBtn.style.background = 'transparent';
+    });
+    delSelBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeFlownetContextMenu();
+      emitBridgeEvent('delete-frames', { nodeIds: delSelectedIds });
+    });
+    menu.appendChild(delSelBtn);
+  }
+
+  const delBtn = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+  delBtn.type = 'button';
+  delBtn.textContent = 'Delete Frame';
+  delBtn.style.cssText = `
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 7px 10px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #fca5a5;
+    font-size: 13px;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  `;
+  delBtn.addEventListener('mouseenter', () => {
+    delBtn.style.background = 'rgba(239, 68, 68, 0.22)';
+  });
+  delBtn.addEventListener('mouseleave', () => {
+    delBtn.style.background = 'transparent';
+  });
+  delBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeFlownetContextMenu();
+    emitBridgeEvent('delete-frames', { nodeIds: [id] });
+  });
+  menu.appendChild(delBtn);
 
   const mountTarget = document.getElementById('root') || document.documentElement;
   mountTarget.appendChild(menu);
@@ -730,6 +1149,251 @@ function showFlownetContextMenu(
     window.addEventListener('mousedown', onDismiss, true);
     window.addEventListener('keydown', onKey, true);
   }, 0);
+}
+
+export function showSelectionContextMenu(
+  nodeIds: string[],
+  clientX: number,
+  clientY: number
+): void {
+  if (nodeIds.length === 0) return;
+  closeFlownetContextMenu();
+
+  const ctxInfo = getFrameContextInfo();
+  const otherWorkspaces = ctxInfo.workspaces.filter((ws) => ws.id !== ctxInfo.activeWorkspaceId);
+  const x = Math.max(8, Math.min(window.innerWidth - 280, clientX));
+  const y = Math.max(8, Math.min(window.innerHeight - 120, clientY));
+
+  const menu = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+  menu.style.cssText = `
+    position: fixed;
+    left: ${x}px;
+    top: ${y}px;
+    min-width: 245px;
+    max-width: 340px;
+    background: rgba(18, 20, 30, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 10px;
+    padding: 5px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.68);
+    z-index: 999999;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 13px;
+    color: #f3f4f6;
+  `;
+
+  const moveIds = [...nodeIds];
+  appendCanvasSubmenu(
+    menu,
+    `Move ${moveIds.length} Selected Frames to Canvas`,
+    x,
+    otherWorkspaces,
+    (workspaceId) => {
+      emitBridgeEvent('move-frames-to-workspace', {
+        nodeIds: moveIds,
+        workspaceId,
+        label: `${moveIds.length} frames`,
+      });
+    },
+    (isPrivate) => {
+      emitBridgeEvent('move-frames-to-workspace', {
+        nodeIds: moveIds,
+        createNewCanvas: true,
+        isPrivate,
+        label: `${moveIds.length} frames`,
+      });
+    }
+  );
+
+  const sep = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+  sep.style.cssText = 'height: 1px; background: rgba(255,255,255,0.1); margin: 4px 6px;';
+  menu.appendChild(sep);
+
+  const delSelBtn = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+  delSelBtn.type = 'button';
+  delSelBtn.textContent = `Delete ${moveIds.length} Selected Frames`;
+  delSelBtn.style.cssText = `
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 7px 10px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #fca5a5;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  `;
+  delSelBtn.addEventListener('mouseenter', () => {
+    delSelBtn.style.background = 'rgba(239, 68, 68, 0.22)';
+  });
+  delSelBtn.addEventListener('mouseleave', () => {
+    delSelBtn.style.background = 'transparent';
+  });
+  delSelBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeFlownetContextMenu();
+    emitBridgeEvent('delete-frames', { nodeIds: moveIds });
+  });
+  menu.appendChild(delSelBtn);
+
+  const mountTarget = document.getElementById('root') || document.documentElement;
+  mountTarget.appendChild(menu);
+  activeContextMenuEl = menu;
+
+  const cleanup = () => {
+    closeFlownetContextMenu();
+    window.removeEventListener('mousedown', onDismiss, true);
+    window.removeEventListener('keydown', onKey, true);
+  };
+  const onDismiss = (ev: MouseEvent) => {
+    if (!menu.contains(ev.target as Node)) cleanup();
+  };
+  const onKey = (ev: KeyboardEvent) => {
+    if (ev.key === 'Escape') cleanup();
+  };
+  setTimeout(() => {
+    window.addEventListener('mousedown', onDismiss, true);
+    window.addEventListener('keydown', onKey, true);
+  }, 0);
+}
+
+export function showFrameHeaderContextMenu(
+  id: string,
+  clientX: number,
+  clientY: number
+): void {
+  const browser = browsers.get(id);
+  if (!browser) {
+    const info = getFrameContextInfo(id);
+    closeFlownetContextMenu();
+    const otherWorkspaces = info.workspaces.filter((ws) => ws.id !== info.activeWorkspaceId);
+    const x = Math.max(8, Math.min(window.innerWidth - 280, clientX));
+    const y = Math.max(8, Math.min(window.innerHeight - 200, clientY));
+    const menu = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+    menu.style.cssText = `
+      position: fixed;
+      left: ${x}px;
+      top: ${y}px;
+      min-width: 230px;
+      max-width: 340px;
+      background: rgba(18, 20, 30, 0.98);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 10px;
+      padding: 5px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.68);
+      z-index: 999999;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 13px;
+      color: #f3f4f6;
+    `;
+    const addCompactBtn = (label: string, danger: boolean, onClick: () => void) => {
+      const btn = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.style.cssText = `
+        display: block;
+        width: 100%;
+        text-align: left;
+        padding: 7px 10px;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: ${danger ? '#fca5a5' : '#f3f4f6'};
+        font-size: 13px;
+        cursor: pointer;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      `;
+      btn.addEventListener('mouseenter', () => {
+        btn.style.background = danger
+          ? 'rgba(239, 68, 68, 0.22)'
+          : 'rgba(124, 140, 255, 0.24)';
+      });
+      btn.addEventListener('mouseleave', () => {
+        btn.style.background = 'transparent';
+      });
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeFlownetContextMenu();
+        onClick();
+      });
+      menu.appendChild(btn);
+    };
+
+    if (info.selectedNodeIds.length > 1) {
+      const moveIds = [...info.selectedNodeIds];
+      appendCanvasSubmenu(
+        menu,
+        `Move ${moveIds.length} Selected Frames to Canvas`,
+        x,
+        otherWorkspaces,
+        (workspaceId) => {
+          emitBridgeEvent('move-frames-to-workspace', {
+            nodeIds: moveIds,
+            workspaceId,
+            label: `${moveIds.length} frames`,
+          });
+        },
+        (isPrivate) => {
+          emitBridgeEvent('move-frames-to-workspace', {
+            nodeIds: moveIds,
+            createNewCanvas: true,
+            isPrivate,
+            label: `${moveIds.length} frames`,
+          });
+        }
+      );
+    }
+    if (info.wholeBranchNodeIds.length > 1) {
+      const wholeIds = [...info.wholeBranchNodeIds];
+      addCompactBtn(`Select Branch (${wholeIds.length} frames)`, false, () => {
+        emitBridgeEvent('select-frames', { nodeIds: wholeIds });
+      });
+    }
+    if (info.selectedNodeIds.length > 1) {
+      const delIds = [...info.selectedNodeIds];
+      addCompactBtn(`Delete ${delIds.length} Selected Frames`, true, () => {
+        emitBridgeEvent('delete-frames', { nodeIds: delIds });
+      });
+    }
+    addCompactBtn('Delete Frame', true, () => {
+      emitBridgeEvent('delete-frames', { nodeIds: [id] });
+    });
+
+    const mountTarget = document.getElementById('root') || document.documentElement;
+    mountTarget.appendChild(menu);
+    activeContextMenuEl = menu;
+    const cleanup = () => {
+      closeFlownetContextMenu();
+      window.removeEventListener('mousedown', onDismiss, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+    const onDismiss = (ev: MouseEvent) => {
+      if (!menu.contains(ev.target as Node)) cleanup();
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') cleanup();
+    };
+    setTimeout(() => {
+      window.addEventListener('mousedown', onDismiss, true);
+      window.addEventListener('keydown', onKey, true);
+    }, 0);
+    return;
+  }
+  const w = window as unknown as {
+    mozInnerScreenX?: number;
+    mozInnerScreenY?: number;
+  };
+  showFlownetContextMenu(id, browser, {
+    screenX: clientX + (w.mozInnerScreenX ?? window.screenX ?? 0),
+    screenY: clientY + (w.mozInnerScreenY ?? window.screenY ?? 0),
+  });
 }
 
 export const PRIVATE_USER_CONTEXT_ID = 999;
@@ -922,11 +1586,71 @@ export function unregisterGeckoBrowser(id: string, expectedBrowser?: GeckoBrowse
   unregisterFrameTab(id, browser);
 }
 
-export function setFrameActive(id: string, active: boolean): void {
+const frameActiveState = new Map<string, { active: boolean; preserve: boolean }>();
+
+export function setFrameActive(
+  id: string,
+  active: boolean,
+  preserveLayers = false
+): void {
   const browser = browsers.get(id);
   if (!browser) return;
+  const prev = frameActiveState.get(id);
+  if (prev && prev.active === active && prev.preserve === preserveLayers) return;
+  frameActiveState.set(id, { active, preserve: preserveLayers });
   try {
-    browser.docShellIsActive = active;
+    const b = browser as unknown as {
+      preserveLayers?: (p: boolean) => void;
+      docShellIsActive?: boolean;
+      browsingContext?: {
+        mediaController?: {
+          pause?: () => void;
+          isPlaying?: boolean;
+        };
+        getAllBrowsingContextsInSubtree?: () => Array<{
+          currentWindowGlobal?: {
+            getActor?: (name: string) => {
+              sendAsyncMessage?: (name: string, data?: unknown) => void;
+            };
+          };
+        }>;
+        currentWindowGlobal?: {
+          getActor?: (name: string) => {
+            sendAsyncMessage?: (name: string, data?: unknown) => void;
+          };
+        };
+      };
+    };
+    const sendFrozenToSubtree = (frozen: boolean) => {
+      try {
+        const bc = b.browsingContext;
+        if (frozen && bc?.mediaController?.isPlaying) {
+          try {
+            bc.mediaController.pause?.();
+          } catch (_) {}
+        }
+        const contexts = bc?.getAllBrowsingContextsInSubtree
+          ? bc.getAllBrowsingContextsInSubtree()
+          : bc
+          ? [bc]
+          : [];
+        for (const ctx of contexts) {
+          try {
+            const actor = ctx?.currentWindowGlobal?.getActor?.('FlownetContent');
+            actor?.sendAsyncMessage?.('Flownet:SetFrozen', { frozen });
+          } catch (_) {}
+        }
+      } catch (_) {}
+    };
+    if (active) {
+      b.docShellIsActive = true;
+      b.preserveLayers?.(false);
+      sendFrozenToSubtree(false);
+    } else {
+      sendFrozenToSubtree(true);
+      b.preserveLayers?.(preserveLayers);
+      b.docShellIsActive = false;
+    }
   } catch (_) {}
 }
 
@@ -1026,6 +1750,18 @@ export function resetFramePageZoom(id: string): void {
 }
 
 export function closeFrameWebview(id: string): void {
+  frameActiveState.delete(id);
+  const oldBmp = frameBitmaps.get(id);
+  if (oldBmp) {
+    try { oldBmp.close(); } catch (_) {}
+    frameBitmaps.delete(id);
+  }
+  const oldUrl = frameBlobUrls.get(id);
+  if (oldUrl) {
+    try { URL.revokeObjectURL(oldUrl); } catch (_) {}
+    frameBlobUrls.delete(id);
+  }
+  void deleteDiskThumbnail(id);
   unregisterGeckoBrowser(id);
 }
 
@@ -1043,12 +1779,176 @@ export async function pollFramesAudio(): Promise<Record<string, boolean>> {
   const result: Record<string, boolean> = {};
   for (const [id, browser] of browsers.entries()) {
     try {
-      result[id] = Boolean(browser.audioPlaying);
+      // Only treat genuinely audible (non-muted) media as active audio;
+      // silent autoplaying hero <video muted> elements must still freeze when zoomed out!
+      result[id] = Boolean(browser.audioPlaying && !browser.audioMuted);
     } catch (_) {
       result[id] = false;
     }
   }
   return result;
+}
+
+const frameBitmaps = new Map<string, ImageBitmap>();
+const frameBlobUrls = new Map<string, string>();
+
+export function isGeckoBrowserMounted(id: string): boolean {
+  return browsers.has(id);
+}
+
+export function getFrameBitmap(id: string): ImageBitmap | null {
+  return frameBitmaps.get(id) || null;
+}
+
+function getThumbnailFilePath(id: string): string | null {
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '_');
+  try {
+    const w = window as unknown as { PathUtils?: GeckoPathUtils };
+    if (w.PathUtils?.profileDir) {
+      return w.PathUtils.join(w.PathUtils.profileDir, 'thumbnails', `${safeId}.jpg`);
+    }
+  } catch (_) {}
+  return null;
+}
+
+async function persistBitmapToDisk(id: string, bitmap: ImageBitmap): Promise<void> {
+  const path = getThumbnailFilePath(id);
+  const io = (window as unknown as { IOUtils?: GeckoIOUtils }).IOUtils;
+  if (!path || !io?.write) return;
+  try {
+    const maxW = 1280;
+    const ratio = bitmap.width > maxW ? maxW / bitmap.width : 1;
+    const outW = Math.max(1, Math.round(bitmap.width * ratio));
+    const outH = Math.max(1, Math.round(bitmap.height * ratio));
+    const canvas = document.createElementNS(HTML_NS, 'canvas') as HTMLCanvasElement;
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(bitmap, 0, 0, outW, outH);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.86)
+    );
+    if (!blob) return;
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    await io.write(path, bytes, { createAncestors: true });
+  } catch (_) {}
+}
+
+async function deleteDiskThumbnail(id: string): Promise<void> {
+  const path = getThumbnailFilePath(id);
+  const io = (window as unknown as { IOUtils?: GeckoIOUtils }).IOUtils;
+  if (!path || !io?.remove) return;
+  try {
+    await io.remove(path, { ignoreAbsent: true });
+  } catch (_) {}
+}
+
+/**
+ * Parallel-loads persisted JPEG thumbnails from profile/thumbnails/ straight into
+ * GPU ImageBitmaps (~40-80ms for 20+ frames) so cold launches start at full FPS
+ * with lazy browser booting.
+ */
+export async function preloadDiskThumbnails(
+  ids: string[]
+): Promise<Record<string, string>> {
+  const io = (window as unknown as { IOUtils?: GeckoIOUtils }).IOUtils;
+  const readFn = io?.read;
+  const existsFn = io?.exists;
+  if (!readFn || !existsFn || ids.length === 0) return {};
+  const loadedUrls: Record<string, string> = {};
+  await Promise.all(
+    ids.map(async (id) => {
+      if (frameBitmaps.has(id)) {
+        const existingUrl = frameBlobUrls.get(id);
+        if (existingUrl) loadedUrls[id] = existingUrl;
+        return;
+      }
+      const path = getThumbnailFilePath(id);
+      if (!path) return;
+      try {
+        if (!(await existsFn(path))) return;
+        const bytes = await readFn(path);
+        if (!bytes || bytes.byteLength === 0) return;
+        const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'image/jpeg' });
+        const bmp = await createImageBitmap(blob);
+        frameBitmaps.set(id, bmp);
+        const url = URL.createObjectURL(blob);
+        frameBlobUrls.set(id, url);
+        loadedUrls[id] = url;
+      } catch (_) {}
+    })
+  );
+  return loadedUrls;
+}
+
+/**
+ * Fast GPU-only snapshot for frame hibernation (no blocking JPEG encode on hot path).
+ * Persists to profile/thumbnails/<id>.jpg asynchronously when `persistToDisk` is true.
+ * Safe to invoke in parallel via Promise.all across Gecko's out-of-process content workers!
+ */
+export async function captureFrameBitmapOnly(
+  id: string,
+  persistToDisk = false
+): Promise<boolean> {
+  const browser = browsers.get(id);
+  if (!browser) return false;
+  try {
+    const wg = (browser.browsingContext as unknown as {
+      currentWindowGlobal?: {
+        drawSnapshot?: (
+          rect: DOMRect | null,
+          scale: number,
+          backgroundColor: string
+        ) => Promise<ImageBitmap>;
+      };
+    })?.currentWindowGlobal;
+    if (!wg?.drawSnapshot) return false;
+    const bitmap = await wg.drawSnapshot(null, 1.0, '#12131c');
+    if (!bitmap || bitmap.width <= 0 || bitmap.height <= 0) {
+      bitmap?.close?.();
+      return false;
+    }
+    const prevBmp = frameBitmaps.get(id);
+    frameBitmaps.set(id, bitmap);
+    if (prevBmp && prevBmp !== bitmap) {
+      try { prevBmp.close(); } catch (_) {}
+    }
+    if (persistToDisk) {
+      void persistBitmapToDisk(id, bitmap);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getFramePreviewFromBitmap(id: string): Promise<string | null> {
+  const existing = frameBlobUrls.get(id);
+  if (existing) return existing;
+  const bitmap = frameBitmaps.get(id);
+  if (!bitmap || bitmap.width <= 0 || bitmap.height <= 0) return null;
+  try {
+    const maxW = 1280;
+    const ratio = bitmap.width > maxW ? maxW / bitmap.width : 1;
+    const outW = Math.max(1, Math.round(bitmap.width * ratio));
+    const outH = Math.max(1, Math.round(bitmap.height * ratio));
+    const canvas = document.createElementNS(HTML_NS, 'canvas') as HTMLCanvasElement;
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(bitmap, 0, 0, outW, outH);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.88)
+    );
+    if (!blob) return null;
+    const url = URL.createObjectURL(blob);
+    frameBlobUrls.set(id, url);
+    return url;
+  } catch {
+    return null;
+  }
 }
 
 export async function captureFramePreview(id: string): Promise<string | null> {
@@ -1065,12 +1965,20 @@ export async function captureFramePreview(id: string): Promise<string | null> {
       };
     })?.currentWindowGlobal;
     if (!wg?.drawSnapshot) return null;
-    const bitmap = await wg.drawSnapshot(null, 0.35, '#12131c');
+    const bitmap = await wg.drawSnapshot(null, 1.0, '#12131c');
     if (!bitmap || bitmap.width <= 0 || bitmap.height <= 0) {
       bitmap?.close?.();
       return null;
     }
-    const maxW = 480;
+
+    // Keep a GPU-resident ImageBitmap directly for the hardware <canvas> overview compositor
+    const prevBmp = frameBitmaps.get(id);
+    frameBitmaps.set(id, bitmap);
+    if (prevBmp && prevBmp !== bitmap) {
+      try { prevBmp.close(); } catch (_) {}
+    }
+
+    const maxW = 1280;
     const ratio = bitmap.width > maxW ? maxW / bitmap.width : 1;
     const outW = Math.max(1, Math.round(bitmap.width * ratio));
     const outH = Math.max(1, Math.round(bitmap.height * ratio));
@@ -1079,12 +1987,23 @@ export async function captureFramePreview(id: string): Promise<string | null> {
     canvas.height = outH;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
-      bitmap.close?.();
       return null;
     }
     ctx.drawImage(bitmap, 0, 0, outW, outH);
-    bitmap.close?.();
-    return canvas.toDataURL('image/jpeg', 0.78);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.88)
+    );
+    if (!blob) return null;
+    const objectUrl = URL.createObjectURL(blob);
+    const prevUrl = frameBlobUrls.get(id);
+    frameBlobUrls.set(id, objectUrl);
+    if (prevUrl) {
+      window.setTimeout(() => {
+        try { URL.revokeObjectURL(prevUrl); } catch (_) {}
+      }, 1500);
+    }
+    return objectUrl;
   } catch {
     return null;
   }
@@ -1093,6 +2012,13 @@ export async function captureFramePreview(id: string): Promise<string | null> {
 interface GeckoIOUtils {
   readUTF8: (path: string) => Promise<string>;
   writeUTF8: (path: string, data: string, options?: { tmpPath?: string }) => Promise<number>;
+  read?: (path: string) => Promise<Uint8Array>;
+  write?: (
+    path: string,
+    data: Uint8Array,
+    options?: { createAncestors?: boolean; tmpPath?: string }
+  ) => Promise<number>;
+  remove?: (path: string, options?: { ignoreAbsent?: boolean }) => Promise<void>;
   exists: (path: string) => Promise<boolean>;
 }
 
@@ -2365,6 +3291,18 @@ export function listenFrameEvents(handlers: {
     createNewCanvas?: boolean;
     isPrivate?: boolean;
   }) => void;
+  onToggleFrameKeepAlive?: (payload: { id: string }) => void;
+  onRemoveFromSplit?: (payload: { id: string }) => void;
+  onSelectFrames?: (payload: { nodeIds: string[] }) => void;
+  onDeleteFrames?: (payload: { nodeIds: string[] }) => void;
+  onMoveFramesToWorkspace?: (payload: {
+    nodeIds: string[];
+    workspaceId?: string;
+    createNewCanvas?: boolean;
+    isPrivate?: boolean;
+    rootId?: string;
+    label?: string;
+  }) => void;
   onDoubleRightClick: (payload: { id: string }) => void;
   onShortcutFromFrame: (payload: { id: string; shortcut: string }) => void;
   onFrameFocused: (payload: { id: string }) => void;
@@ -2394,6 +3332,36 @@ export function listenFrameEvents(handlers: {
             workspaceId?: string;
             createNewCanvas?: boolean;
             isPrivate?: boolean;
+          }
+        ),
+    ],
+    [
+      'toggle-frame-keep-alive',
+      (p) => handlers.onToggleFrameKeepAlive?.(p as { id: string }),
+    ],
+    [
+      'remove-frame-from-split',
+      (p) => handlers.onRemoveFromSplit?.(p as { id: string }),
+    ],
+    [
+      'select-frames',
+      (p) => handlers.onSelectFrames?.(p as { nodeIds: string[] }),
+    ],
+    [
+      'delete-frames',
+      (p) => handlers.onDeleteFrames?.(p as { nodeIds: string[] }),
+    ],
+    [
+      'move-frames-to-workspace',
+      (p) =>
+        handlers.onMoveFramesToWorkspace?.(
+          p as {
+            nodeIds: string[];
+            workspaceId?: string;
+            createNewCanvas?: boolean;
+            isPrivate?: boolean;
+            rootId?: string;
+            label?: string;
           }
         ),
     ],
@@ -2659,6 +3627,47 @@ export async function clearCompletedDownloads(): Promise<void> {
     list.removeFinished();
     await broadcastDownloads();
   } catch (_) {}
+}
+
+export async function startNativeDownload(
+  url: string,
+  fileName?: string | null
+): Promise<boolean> {
+  try {
+    const geckoWin = window as unknown as GeckoGlobals & {
+      PathUtils?: GeckoPathUtils;
+    };
+    const mod = geckoWin.ChromeUtils?.importESModule('resource://gre/modules/Downloads.sys.mjs');
+    const Downloads = mod?.Downloads as {
+      ALL: unknown;
+      getList: (kind: unknown) => Promise<GeckoDownloadList & { add?: (d: GeckoDownload) => Promise<void> }>;
+      getPreferredDownloadsDirectory?: () => Promise<string>;
+      createDownload?: (opts: { source: string; target: string }) => Promise<GeckoDownload>;
+    } | undefined;
+    if (!Downloads?.createDownload || !Downloads?.getPreferredDownloadsDirectory) {
+      return false;
+    }
+    const downloadsDir = await Downloads.getPreferredDownloadsDirectory();
+    const rawName =
+      fileName ||
+      decodeURIComponent((url.split('/').pop() || 'flownet-update').split('?')[0]) ||
+      'flownet-update';
+    const safeName = rawName.replace(/[<>:"/\\|?*]/g, '_');
+    const targetPath = geckoWin.PathUtils?.join
+      ? geckoWin.PathUtils.join(downloadsDir, safeName)
+      : `${downloadsDir}/${safeName}`;
+
+    const list = await Downloads.getList(Downloads.ALL);
+    const dl = await Downloads.createDownload({ source: url, target: targetPath });
+    if (list?.add) {
+      await list.add(dl);
+    }
+    void dl.start?.();
+    await broadcastDownloads();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ============================================================
@@ -3068,6 +4077,120 @@ function initWindowsTaskbarIdentity(): void {
 }
 
 initWindowsTaskbarIdentity();
+
+// ============================================================
+// Native Window Backdrop Material (Windows 11 Mica / Acrylic / Mica Alt + Linux/macOS transparency)
+// ============================================================
+export function setWindowBackdropMaterial(
+  style: 'none' | 'mica' | 'acrylic' | 'mica-alt'
+): void {
+  const enabled = style !== 'none';
+  try {
+    document.documentElement.classList.toggle('flownet-mica-mode', enabled);
+    document.body?.classList.toggle('flownet-mica-mode', enabled);
+  } catch (_) {}
+
+  try {
+    const w = window as unknown as {
+      ChromeUtils?: { importESModule: (url: string) => Record<string, unknown> };
+      Services?: {
+        prefs?: {
+          setIntPref?: (name: string, val: number) => void;
+        };
+      };
+      Ci?: Record<string, unknown>;
+      docShell?: {
+        treeOwner?: {
+          QueryInterface?: (iid: unknown) => {
+            nativeHandle?: string;
+            getInterface?: (iid: unknown) => { nativeHandle?: string };
+          };
+        };
+      };
+    };
+
+    const appMod = w.ChromeUtils?.importESModule('resource://gre/modules/AppConstants.sys.mjs');
+    const appConst = appMod?.AppConstants as { platform?: string } | undefined;
+    if (appConst?.platform !== 'win') return;
+
+    // DWM_SYSTEMBACKDROP_TYPE values: 1 = None, 2 = Mica, 3 = Acrylic, 4 = Tabbed (Mica Alt)
+    const backdropVal =
+      style === 'mica' ? 2 : style === 'acrylic' ? 3 : style === 'mica-alt' ? 4 : 1;
+
+    try {
+      w.Services?.prefs?.setIntPref?.(
+        'widget.windows.mica.toplevel-backdrop',
+        enabled ? backdropVal : 0
+      );
+    } catch (_) {}
+
+    const Ci = w.Ci;
+    if (!Ci || !w.ChromeUtils) return;
+
+    let nativeHandle = '';
+    try {
+      const treeOwner = w.docShell?.treeOwner;
+      try {
+        nativeHandle = treeOwner?.QueryInterface?.(Ci.nsIBaseWindow)?.nativeHandle || '';
+      } catch (_) {}
+      if (!nativeHandle) {
+        nativeHandle =
+          treeOwner
+            ?.QueryInterface?.(Ci.nsIInterfaceRequestor)
+            ?.getInterface?.(Ci.nsIBaseWindow)?.nativeHandle || '';
+      }
+    } catch (_) {}
+    if (!nativeHandle) return;
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ctMod = w.ChromeUtils.importESModule('resource://gre/modules/ctypes.sys.mjs') as any;
+    const ctypes = ctMod?.ctypes;
+    if (!ctypes) return;
+
+    const dwmapi = ctypes.open('dwmapi.dll');
+    try {
+      const MARGINS = new ctypes.StructType('MARGINS', [
+        { cxLeftWidth: ctypes.int32_t },
+        { cxRightWidth: ctypes.int32_t },
+        { cyTopHeight: ctypes.int32_t },
+        { cyBottomHeight: ctypes.int32_t },
+      ]);
+      const DwmSetWindowAttribute = dwmapi.declare(
+        'DwmSetWindowAttribute',
+        ctypes.winapi_abi,
+        ctypes.int32_t,
+        ctypes.voidptr_t,
+        ctypes.uint32_t,
+        ctypes.voidptr_t,
+        ctypes.uint32_t
+      );
+      const DwmExtendFrameIntoClientArea = dwmapi.declare(
+        'DwmExtendFrameIntoClientArea',
+        ctypes.winapi_abi,
+        ctypes.int32_t,
+        ctypes.voidptr_t,
+        MARGINS.ptr
+      );
+
+      const hwndNum = BigInt(nativeHandle);
+      const hwndPtr = ctypes.voidptr_t(ctypes.UInt64(hwndNum.toString()));
+
+      // Always keep immersive dark mode enabled so Mica/Acrylic uses dark glass tint
+      const darkVal = ctypes.int32_t(1);
+      DwmSetWindowAttribute(hwndPtr, 20, darkVal.address(), 4);
+
+      // Extend DWM glass frame across the full client area when glass mode is active
+      const margins = enabled ? MARGINS(-1, -1, -1, -1) : MARGINS(0, 0, 0, 0);
+      DwmExtendFrameIntoClientArea(hwndPtr, margins.address());
+
+      // Set DWMWA_SYSTEMBACKDROP_TYPE (attribute 38, Windows 11 22H2+)
+      const bdVal = ctypes.int32_t(backdropVal);
+      DwmSetWindowAttribute(hwndPtr, 38, bdVal.address(), 4);
+    } finally {
+      dwmapi.close();
+    }
+  } catch (_) {}
+}
 
 // ============================================================
 // Gecko HTML5 DOM Fullscreen Support (YouTube, Video Players, Web Apps)

@@ -1,6 +1,26 @@
 # Flownet — Spatial Canvas Browser
 
+<p align="center">
+  <img src="Screenshots/Canvas%20View.png" alt="Flownet Canvas View — branching web pages on an infinite spatial canvas" width="100%" />
+</p>
+
 Flownet is a cross-platform spatial canvas web browser built on an isolated Firefox/Gecko runtime (`chrome://flownet/content/canvas.xhtml`) with a React + TypeScript canvas UI, native Gecko `JSWindowActor` integration, and a Rust Windows launcher.
+
+## Basic Tips
+
+If you're using a mouse, hold down right click and tap left click to zoom into a frame and again to zoom back out. On a laptop, hold control and double finger tap a frame.
+
+Middle mouse button to open a new link in a connected branch.
+
+Right click has a bunch of other options for opening a link, like in a new canvas or in private mode, etc.
+
+When you press ctrl+f to make a frame go full screen, you can press alt+tab to see all the other frames you have open in the canvas. Then you can switch to them or even drag them to the left or right of the window and you can see them in split view.
+
+I have tested a number of Firefox extensions that all seemed to work, but there may be some that don't as the interface is so different. 
+
+In the settings are other helpful options and settings, including hotkey remapping.
+
+You can drag any image in a webpage out into its own frame. you can drag images from your computer into the canvas to view in a frame.
 
 ## Highlights
 

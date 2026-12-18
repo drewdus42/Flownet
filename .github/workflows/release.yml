@@ -50,6 +50,8 @@ jobs:
 
       - name: Install dependencies, typecheck & build UI
         shell: pwsh
+        env:
+          FLOWNET_VERSION: ${{ needs.resolve-version.outputs.version }}
         run: |
           npm ci
           npm run typecheck
@@ -137,6 +139,8 @@ jobs:
 
       - name: Install dependencies, typecheck & build UI
         shell: bash
+        env:
+          FLOWNET_VERSION: ${{ needs.resolve-version.outputs.version }}
         run: |
           npm ci
           npm run typecheck

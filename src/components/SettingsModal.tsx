@@ -1,5 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Image, Keyboard, Palette, RotateCcw, Search, Sliders, X } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Image,
+  Keyboard,
+  Palette,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Sliders,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import {
   CanvasBackgroundSettings,
   HotkeyMap,
@@ -12,7 +26,15 @@ import {
   formatKeyboardEventToCombo,
   HOTKEY_METADATA,
 } from '../utils/hotkeys';
+import {
+  APP_VERSION,
+  detectPlatform,
+  GITHUB_REPO,
+  RELEASES_PAGE_URL,
+  UpdateCheckResult,
+} from '../utils/updater';
 import { SEARCH_ENGINES } from '../utils/url';
+import { ChangelogView } from './UpdateModal';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -24,19 +46,27 @@ interface SettingsModalProps {
   defaultFrameHeight: number;
   matchWindowAspectRatio: boolean;
   hideMinimap: boolean;
+  defaultSwitcherView: 'carousel' | 'grid';
   hotkeys: HotkeyMap;
+  updateResult: UpdateCheckResult | null;
+  checkingUpdates: boolean;
+  onCheckForUpdates: () => void;
+  onOpenUpdateModal: () => void;
+  onDownloadUpdate: (update: UpdateCheckResult) => void;
+  onOpenExternalUrl: (url: string) => void;
   onUpdateBackground: (patch: Partial<CanvasBackgroundSettings>) => void;
   onUpdateSearchEngine: (engine: SearchEngineId, customUrl?: string) => void;
   onUpdateDefaultFrameSize: (width: number, height: number) => void;
   onToggleMatchWindowAspectRatio: (enabled: boolean) => void;
   onToggleHideMinimap: (hidden: boolean) => void;
+  onUpdateDefaultSwitcherView: (view: 'carousel' | 'grid') => void;
   onToggleForceDarkSites: (enabled: boolean) => void;
   onUpdateHotkey: (action: RemappableAction, combo: string) => void;
   onResetHotkeys: () => void;
   onClose: () => void;
 }
 
-type SettingsTab = 'theme' | 'general' | 'hotkeys';
+type SettingsTab = 'theme' | 'general' | 'hotkeys' | 'updates';
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
@@ -48,12 +78,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   defaultFrameHeight,
   matchWindowAspectRatio,
   hideMinimap,
+  defaultSwitcherView,
   hotkeys,
+  updateResult,
+  checkingUpdates,
+  onCheckForUpdates,
+  onOpenUpdateModal,
+  onDownloadUpdate,
+  onOpenExternalUrl,
   onUpdateBackground,
   onUpdateSearchEngine,
   onUpdateDefaultFrameSize,
   onToggleMatchWindowAspectRatio,
   onToggleHideMinimap,
+  onUpdateDefaultSwitcherView,
   onToggleForceDarkSites,
   onUpdateHotkey,
   onResetHotkeys,
@@ -166,6 +204,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Keyboard size={14} />
             <span>Hotkeys</span>
           </button>
+          <button
+            className={`settings-tab-btn ${activeTab === 'updates' ? 'active' : ''}`}
+            onClick={() => setActiveTab('updates')}
+          >
+            <Download size={14} />
+            <span>Updates</span>
+            {updateResult?.status === 'update-available' && (
+              <span className="settings-update-dot" aria-label="Update available" />
+            )}
+          </button>
         </div>
 
         <div className="settings-body">
@@ -173,7 +221,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="settings-section">
               <div className="setting-group">
                 <label className="setting-label">Canvas Background</label>
-                <div className="segmented-control">
+                <div className="segmented-control three-col">
                   <button
                     className={background.mode === 'default' ? 'active' : ''}
                     onClick={() => onUpdateBackground({ mode: 'default' })}
@@ -185,10 +233,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onClick={() => onUpdateBackground({ mode: 'image' })}
                   >
                     <Image size={14} />
-                    <span>Custom Image</span>
+                    <span>Image</span>
+                  </button>
+                  <button
+                    className={background.mode === 'mica' ? 'active' : ''}
+                    onClick={() =>
+                      onUpdateBackground({
+                        mode: 'mica',
+                        micaStyle: background.micaStyle || 'acrylic',
+                        overlayAlpha: Math.min(background.overlayAlpha, 0.25),
+                      })
+                    }
+                  >
+                    <Sparkles size={14} />
+                    <span>Glass / Mica</span>
                   </button>
                 </div>
               </div>
+
+              {background.mode === 'mica' && (
+                <div className="setting-group">
+                  <label className="setting-label">Glass Material Style</label>
+                  <div className="segmented-control three-col">
+                    <button
+                      className={(background.micaStyle || 'acrylic') === 'mica' ? 'active' : ''}
+                      onClick={() => onUpdateBackground({ micaStyle: 'mica' })}
+                    >
+                      Mica
+                    </button>
+                    <button
+                      className={(background.micaStyle || 'acrylic') === 'acrylic' ? 'active' : ''}
+                      onClick={() => onUpdateBackground({ micaStyle: 'acrylic' })}
+                    >
+                      Acrylic
+                    </button>
+                    <button
+                      className={(background.micaStyle || 'acrylic') === 'mica-alt' ? 'active' : ''}
+                      onClick={() => onUpdateBackground({ micaStyle: 'mica-alt' })}
+                    >
+                      Mica Alt
+                    </button>
+                  </div>
+                  <span className="setting-help">
+                    Uses native Windows 11 DWM Mica/Acrylic (and compositor blur on Linux/macOS).
+                    Adjust Color Overlay Opacity below to tint or brighten the glass.
+                  </span>
+                </div>
+              )}
 
               {background.mode === 'image' && (
                 <div className="setting-group">
@@ -450,6 +541,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span>Hide minimap</span>
                 </label>
               </div>
+
+              <div className="setting-block">
+                <label className="setting-label">Default Frame Switcher View (Ctrl+Tab)</label>
+                <div className="segmented-control">
+                  <button
+                    type="button"
+                    className={defaultSwitcherView === 'carousel' ? 'active' : ''}
+                    onClick={() => onUpdateDefaultSwitcherView('carousel')}
+                  >
+                    Carousel
+                  </button>
+                  <button
+                    type="button"
+                    className={defaultSwitcherView === 'grid' ? 'active' : ''}
+                    onClick={() => onUpdateDefaultSwitcherView('grid')}
+                  >
+                    Grid
+                  </button>
+                </div>
+                <span className="setting-help">
+                  Press Tab while the frame switcher is open to flip between Carousel and Grid.
+                </span>
+              </div>
             </div>
           )}
 
@@ -484,6 +598,120 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'updates' && (
+            <div className="settings-section">
+              <div className="update-settings-card">
+                <div className="update-settings-top">
+                  <div>
+                    <div className="update-settings-app">Flownet Spatial Canvas Browser</div>
+                    <div className="update-settings-meta">
+                      Installed version <strong>v{APP_VERSION}</strong> ·{' '}
+                      {detectPlatform() === 'windows'
+                        ? 'Windows'
+                        : detectPlatform() === 'macos'
+                        ? 'macOS'
+                        : 'Linux'}{' '}
+                      · <code>{GITHUB_REPO}</code>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-accent-sm"
+                    disabled={checkingUpdates}
+                    onClick={onCheckForUpdates}
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={checkingUpdates ? 'spin-icon' : ''}
+                    />
+                    <span>{checkingUpdates ? 'Checking...' : 'Check for Updates'}</span>
+                  </button>
+                </div>
+
+                {!updateResult && !checkingUpdates && (
+                  <div className="update-status-row neutral">
+                    <span>Click &ldquo;Check for Updates&rdquo; to check GitHub Releases for a newer version.</span>
+                  </div>
+                )}
+
+                {updateResult?.status === 'up-to-date' && (
+                  <div className="update-status-row ok">
+                    <CheckCircle2 size={16} />
+                    <div>
+                      <strong>You&apos;re up to date!</strong>
+                      <div className="update-status-sub">
+                        Latest release is v{updateResult.latestVersion} · Checked{' '}
+                        {new Date(updateResult.checkedAt).toLocaleTimeString()}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {updateResult?.status === 'error' && (
+                  <div className="update-status-row err">
+                    <AlertCircle size={16} />
+                    <div style={{ flex: 1 }}>
+                      <strong>Couldn&apos;t check for updates</strong>
+                      <div className="update-status-sub">{updateResult.error}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-ghost-sm"
+                      onClick={() => onOpenExternalUrl(RELEASES_PAGE_URL)}
+                    >
+                      <ExternalLink size={13} />
+                      <span>Releases</span>
+                    </button>
+                  </div>
+                )}
+
+                {updateResult?.status === 'update-available' && (
+                  <div className="update-available-panel">
+                    <div className="update-available-hdr">
+                      <div className="update-available-title">
+                        <Sparkles size={15} className="update-sparkle-icon" />
+                        <span>
+                          New version available: <strong>v{updateResult.latestVersion}</strong>
+                        </span>
+                      </div>
+                      <div className="update-available-actions">
+                        <button
+                          type="button"
+                          className="btn-ghost-sm"
+                          onClick={onOpenUpdateModal}
+                        >
+                          <span>Full Prompt</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-accent-sm"
+                          onClick={() => onDownloadUpdate(updateResult)}
+                        >
+                          <Download size={13} />
+                          <span>Download Update</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div className="update-settings-changelog">
+                      <ChangelogView markdown={updateResult.changelog} />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="update-settings-links">
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() => onOpenExternalUrl(RELEASES_PAGE_URL)}
+                >
+                  <ExternalLink size={13} />
+                  <span>Open GitHub Releases Page</span>
+                </button>
               </div>
             </div>
           )}

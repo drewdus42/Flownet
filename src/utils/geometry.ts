@@ -134,6 +134,209 @@ export function computeChildSpawnPosition(
   return { x: Math.round(candidateX), y: Math.round(candidateY) };
 }
 
+/**
+ * Computes a clean child spawn position right under `parent` (beside existing siblings).
+ * If another branch or neighboring tree occupies that space, shifts that entire branch/tree
+ * (and cascades to any trees further right) to cleanly make room without breaking tree structure.
+ */
+export function computeChildSpawnWithTreeShift(
+  parent: CanvasFrameNode,
+  existingNodes: CanvasFrameNode[],
+  existingEdges: ProvenanceEdge[],
+  width = DEFAULT_CARD_WIDTH,
+  height = DEFAULT_CARD_HEIGHT
+): { x: number; y: number; shiftedNodes: CanvasFrameNode[] } {
+  const gapX = 90;
+  const gapY = 120;
+  const pad = 40;
+
+  // Build parent -> children and child -> parent maps from edges + parentId
+  const childrenOf = new Map<string, Set<string>>();
+  const parentOf = new Map<string, string>();
+  const nodeIds = new Set(existingNodes.map((n) => n.id));
+
+  for (const n of existingNodes) {
+    if (n.parentId && nodeIds.has(n.parentId) && n.parentId !== n.id) {
+      parentOf.set(n.id, n.parentId);
+      if (!childrenOf.has(n.parentId)) childrenOf.set(n.parentId, new Set());
+      childrenOf.get(n.parentId)!.add(n.id);
+    }
+  }
+  for (const e of existingEdges) {
+    if (nodeIds.has(e.sourceId) && nodeIds.has(e.targetId) && e.sourceId !== e.targetId) {
+      if (!parentOf.has(e.targetId)) parentOf.set(e.targetId, e.sourceId);
+      if (!childrenOf.has(e.sourceId)) childrenOf.set(e.sourceId, new Set());
+      childrenOf.get(e.sourceId)!.add(e.targetId);
+    }
+  }
+
+  // Ancestor chain of `parent` (including `parent` itself) — never shifted out of place
+  const protectedIds = new Set<string>([parent.id]);
+  {
+    let cur: string | undefined = parent.id;
+    while (cur) {
+      const p = parentOf.get(cur);
+      if (!p || protectedIds.has(p)) break;
+      protectedIds.add(p);
+      cur = p;
+    }
+  }
+
+  // Find direct children of `parent`
+  const directChildIds = childrenOf.get(parent.id) || new Set<string>();
+  const siblings = existingNodes.filter((n) => directChildIds.has(n.id));
+
+  let idealX: number;
+  let idealY: number;
+  if (siblings.length === 0) {
+    idealX = Math.round(parent.x + (parent.width - width) / 2);
+    idealY = Math.round(parent.y + parent.height + gapY);
+  } else {
+    const rightmost = siblings.reduce((best, s) =>
+      s.x + s.width > best.x + best.width ? s : best
+    );
+    idealX = Math.round(rightmost.x + rightmost.width + gapX);
+    idealY = Math.round(rightmost.y);
+  }
+
+  // Helper: collect all descendants of a root node (inclusive)
+  const collectSubtree = (rootId: string): Set<string> => {
+    const out = new Set<string>([rootId]);
+    const queue = [rootId];
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      const kids = childrenOf.get(curr);
+      if (!kids) continue;
+      for (const k of kids) {
+        if (!out.has(k)) {
+          out.add(k);
+          queue.push(k);
+        }
+      }
+    }
+    return out;
+  };
+
+  // Helper: find the highest ancestor of `nodeId` that is NOT in `protectedIds`.
+  // - If `nodeId` belongs to a different root tree, this walks all the way to that tree's root!
+  // - If `nodeId` belongs to a cousin branch in the same tree, this stops at the cousin branch root!
+  const getMovableBranchGroup = (nodeId: string): Set<string> => {
+    let top = nodeId;
+    const seen = new Set<string>([top]);
+    while (true) {
+      const p = parentOf.get(top);
+      if (!p || protectedIds.has(p) || seen.has(p)) break;
+      seen.add(p);
+      top = p;
+    }
+    return collectSubtree(top);
+  };
+
+  const rectsOverlap = (
+    ax: number,
+    ay: number,
+    aw: number,
+    ah: number,
+    bx: number,
+    by: number,
+    bw: number,
+    bh: number
+  ) =>
+    ax < bx + bw + pad &&
+    ax + aw + pad > bx &&
+    ay - CARD_HEADER_HEIGHT < by + bh + pad &&
+    ay + ah + pad > by - CARD_HEADER_HEIGHT;
+
+  // Work on mutable copy of node positions
+  const working = existingNodes.map((n) => ({ ...n }));
+  const byId = new Map(working.map((n) => [n.id, n]));
+
+  // Keep track of which rects are "obstacles" pushing other trees right
+  const pushedGroups = new Set<string>();
+
+  const shiftGroupRight = (groupIds: Set<string>, dx: number) => {
+    if (dx <= 0) return;
+    for (const id of groupIds) {
+      const n = byId.get(id);
+      if (n) n.x = Math.round(n.x + dx);
+    }
+  };
+
+  // Step 1: Push any non-protected branch/tree blocking the new child's ideal rect
+  for (let pass = 0; pass < 10; pass++) {
+    const blocker = working.find(
+      (n) =>
+        !protectedIds.has(n.id) &&
+        !directChildIds.has(n.id) &&
+        rectsOverlap(idealX, idealY, width, height, n.x, n.y, n.width, n.height)
+    );
+    if (!blocker) break;
+
+    const group = getMovableBranchGroup(blocker.id);
+    if (group.has(parent.id)) break;
+    const groupKey = Array.from(group).sort().join(',');
+    const dx = Math.ceil(idealX + width + gapX - blocker.x);
+    if (dx <= 0) break;
+    shiftGroupRight(group, dx);
+    pushedGroups.add(groupKey);
+
+    // Step 2: Cascade-push any further-right branches/trees that our shifted group now collides with
+    const activeShiftQueue: Array<Set<string>> = [group];
+    for (let cascade = 0; cascade < 16 && activeShiftQueue.length > 0; cascade++) {
+      const movedGroup = activeShiftQueue.shift()!;
+      const movedNodes = Array.from(movedGroup)
+        .map((id) => byId.get(id))
+        .filter(Boolean) as CanvasFrameNode[];
+
+      for (const moved of movedNodes) {
+        const hit = working.find(
+          (other) =>
+            !movedGroup.has(other.id) &&
+            !protectedIds.has(other.id) &&
+            !directChildIds.has(other.id) &&
+            rectsOverlap(
+              moved.x,
+              moved.y,
+              moved.width,
+              moved.height,
+              other.x,
+              other.y,
+              other.width,
+              other.height
+            )
+        );
+        if (hit) {
+          const hitGroup = getMovableBranchGroup(hit.id);
+          if (hitGroup.has(parent.id) || hitGroup.has(moved.id)) continue;
+          const cascadeDx = Math.ceil(moved.x + moved.width + gapX - hit.x);
+          if (cascadeDx > 0) {
+            shiftGroupRight(hitGroup, cascadeDx);
+            activeShiftQueue.push(hitGroup);
+          }
+        }
+      }
+    }
+  }
+
+  // Final safety fallback if a protected ancestor itself somehow overlapped
+  let finalX = idealX;
+  for (let attempts = 0; attempts < 12; attempts++) {
+    const overlaps = working.some((n) =>
+      rectsOverlap(finalX, idealY, width, height, n.x, n.y, n.width, n.height)
+    );
+    if (!overlaps) break;
+    finalX += width + gapX;
+  }
+
+  // Only allocate new node objects if anything actually moved
+  const anyShifted = working.some((n, idx) => n.x !== existingNodes[idx].x || n.y !== existingNodes[idx].y);
+  return {
+    x: Math.round(finalX),
+    y: Math.round(idealY),
+    shiftedNodes: anyShifted ? working : existingNodes,
+  };
+}
+
 export function computeRootSpawnPosition(
   existingNodes: CanvasFrameNode[],
   width = DEFAULT_CARD_WIDTH,

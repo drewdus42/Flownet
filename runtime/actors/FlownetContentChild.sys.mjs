@@ -7,6 +7,19 @@ export class FlownetContentChild extends JSWindowActorChild {
   #lastDetectedKey = "";
   #lastDetectedAt = 0;
   #touchGesture = null;
+  #isFrozen = false;
+  #timeoutsSuspended = false;
+  #pausedVideos = new WeakSet();
+  #videoFreezeListener = (ev) => {
+    if (!this.#isFrozen) return;
+    try {
+      const target = ev.target;
+      if (target && target.tagName && target.tagName.toUpperCase() === "VIDEO") {
+        this.#pausedVideos.add(target);
+        target.pause();
+      }
+    } catch (_) {}
+  };
 
   handleEvent(event) {
     switch (event.type) {
@@ -73,7 +86,80 @@ export class FlownetContentChild extends JSWindowActorChild {
       this.#applyDarkMode(message.data?.enabled, message.data?.css || "");
     } else if (message.name === "Flownet:FillCredentials") {
       this.#fillCredentials(message.data?.username || "", message.data?.password || "", null);
+    } else if (message.name === "Flownet:SetFrozen") {
+      this.#applyFrozen(Boolean(message.data?.frozen));
     }
+  }
+
+  #collectVideos(root, out = []) {
+    if (!root) return out;
+    try {
+      const vids = root.querySelectorAll?.("video");
+      if (vids) {
+        for (const v of vids) out.push(v);
+      }
+      const all = root.querySelectorAll?.("*");
+      if (all) {
+        for (const el of all) {
+          if (el.shadowRoot) {
+            this.#collectVideos(el.shadowRoot, out);
+          }
+        }
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  #applyFrozen(frozen) {
+    try {
+      const win = this.contentWindow;
+      const doc = this.document;
+      if (!win) return;
+      this.#isFrozen = Boolean(frozen);
+
+      if (frozen) {
+        try {
+          win.addEventListener("play", this.#videoFreezeListener, true);
+          win.addEventListener("playing", this.#videoFreezeListener, true);
+        } catch (_) {}
+        if (doc) {
+          for (const v of this.#collectVideos(doc)) {
+            try {
+              if (!v.paused && !v.ended) {
+                this.#pausedVideos.add(v);
+                v.pause();
+              } else if (v.autoplay) {
+                this.#pausedVideos.add(v);
+                v.pause();
+              }
+            } catch (_) {}
+          }
+        }
+        if (!this.#timeoutsSuspended && win.windowUtils?.suspendTimeouts) {
+          win.windowUtils.suspendTimeouts();
+          this.#timeoutsSuspended = true;
+        }
+      } else {
+        try {
+          win.removeEventListener("play", this.#videoFreezeListener, true);
+          win.removeEventListener("playing", this.#videoFreezeListener, true);
+        } catch (_) {}
+        if (this.#timeoutsSuspended && win.windowUtils?.resumeTimeouts) {
+          win.windowUtils.resumeTimeouts();
+          this.#timeoutsSuspended = false;
+        }
+        if (doc) {
+          for (const v of this.#collectVideos(doc)) {
+            try {
+              if (this.#pausedVideos.has(v)) {
+                this.#pausedVideos.delete(v);
+                v.play?.().catch?.(() => {});
+              }
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   #emitSpawnChild(href) {
@@ -237,10 +323,25 @@ export class FlownetContentChild extends JSWindowActorChild {
         this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-shift-space" });
         return;
       }
-      if (event.shiftKey && k === "z") {
+      if (!isEditable && k === "z" && !event.shiftKey) {
         event.preventDefault();
         event.stopPropagation();
-        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-shift-z" });
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-z" });
+        return;
+      }
+      if (!isEditable && ((k === "y" && !event.shiftKey) || (k === "z" && event.shiftKey))) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "ctrl-y" });
+        return;
+      }
+    }
+
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if (event.key.toLowerCase() === "z" && !isEditable) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "alt-z" });
         return;
       }
     }

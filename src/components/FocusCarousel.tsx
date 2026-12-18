@@ -13,6 +13,7 @@ import { getDisplayHost, getFallbackFavicon } from '../utils/url';
 
 interface FocusCarouselProps {
   isOpen: boolean;
+  defaultViewMode?: 'carousel' | 'grid';
   nodes: CanvasFrameNode[];
   focusedNodeIds: string[];
   thumbnails: Record<string, string>;
@@ -68,6 +69,7 @@ function getSlotLabel(slot: number, k: number): string {
 
 export const FocusCarousel: React.FC<FocusCarouselProps> = ({
   isOpen,
+  defaultViewMode = 'carousel',
   nodes,
   focusedNodeIds,
   thumbnails,
@@ -81,12 +83,19 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
     nodes.findIndex((n) => n.id === primaryFocusedId)
   );
 
-  const [viewMode, setViewMode] = useState<'carousel' | 'grid'>('carousel');
+  const [viewMode, setViewMode] = useState<'carousel' | 'grid'>(defaultViewMode);
   const [activeIndex, setActiveIndex] = useState<number>(currentIdx);
+  const [hoveredCard, setHoveredCard] = useState<{
+    nodeId: string;
+    previewSide: 'left' | 'right';
+  } | null>(null);
   const [isSmoothSnap, setIsSmoothSnap] = useState<boolean>(false);
   const [dragState, setDragState] = useState<DragSplitState | null>(null);
 
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const gridCardRefs = useRef<Array<HTMLDivElement | null>>([]);
   const mouseXRatioRef = useRef<number>(0.5);
   const trackCenterRef = useRef<number>(0);
   const targetCenterRef = useRef<number | null>(null);
@@ -129,16 +138,115 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
   useEffect(() => {
     if (isOpen && !wasOpenRef.current && layout.items.length > 0) {
       const initCenter = layout.items[currentIdx]?.centerX ?? layout.minCenter;
+      setViewMode(defaultViewMode);
       setActiveIndex(currentIdx);
       setIsSmoothSnap(false);
       mouseXRatioRef.current = 0.5;
       velocityRef.current = 0;
       targetCenterRef.current = null;
       setDragState(null);
+      setHoveredCard(null);
       applyTrackTransform(initCenter);
+      window.focus();
+      window.requestAnimationFrame(() => {
+        overlayRef.current?.focus({ preventScroll: true });
+      });
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, currentIdx, layout]);
+  }, [isOpen, currentIdx, layout, defaultViewMode]);
+
+  // Keyboard arrow navigation + Enter to open in both Carousel and Grid switcher modes
+  useEffect(() => {
+    if (!isOpen || nodes.length === 0) return;
+
+    const getGridCols = () => {
+      const grid = gridRef.current;
+      if (!grid) return 1;
+      const cards = Array.from(grid.children) as HTMLElement[];
+      if (cards.length < 2) return 1;
+      const firstTop = cards[0].offsetTop;
+      let cols = 0;
+      for (const c of cards) {
+        if (Math.abs(c.offsetTop - firstTop) < 8) cols++;
+        else break;
+      }
+      return Math.max(1, cols);
+    };
+
+    const moveSelection = (nextIndex: number) => {
+      const clamped = ((nextIndex % nodes.length) + nodes.length) % nodes.length;
+      setActiveIndex(clamped);
+      if (viewMode === 'carousel') {
+        setIsSmoothSnap(false);
+        velocityRef.current = 0;
+        targetCenterRef.current = layoutRef.current.items[clamped]?.centerX ?? 0;
+        setHoveredCard({ nodeId: nodes[clamped].id, previewSide: 'right' });
+      } else {
+        const el = gridCardRefs.current[clamped];
+        el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        const rect = el?.getBoundingClientRect();
+        const centerX = rect ? rect.left + rect.width / 2 : window.innerWidth * 0.25;
+        setHoveredCard({
+          nodeId: nodes[clamped].id,
+          previewSide: centerX < window.innerWidth * 0.5 ? 'right' : 'left',
+        });
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        setHoveredCard(null);
+        setViewMode((prev) => (prev === 'carousel' ? 'grid' : 'carousel'));
+        return;
+      }
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        moveSelection(activeIndexRef.current + 1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        e.stopPropagation();
+        moveSelection(activeIndexRef.current - 1);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (viewMode === 'grid') {
+          const cols = getGridCols();
+          const cur = activeIndexRef.current;
+          moveSelection(cur + cols < nodes.length ? cur + cols : cur % cols);
+        } else {
+          moveSelection(activeIndexRef.current + 1);
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (viewMode === 'grid') {
+          const cols = getGridCols();
+          const cur = activeIndexRef.current;
+          if (cur - cols >= 0) {
+            moveSelection(cur - cols);
+          } else {
+            const col = cur % cols;
+            let lastInCol = col;
+            while (lastInCol + cols < nodes.length) lastInCol += cols;
+            moveSelection(lastInCol);
+          }
+        } else {
+          moveSelection(activeIndexRef.current - 1);
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        const target = nodes[activeIndexRef.current];
+        if (target) onSelectNode(target.id);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isOpen, viewMode, nodes, onSelectNode]);
 
   // Keep DOM transform synced when switching back from grid to carousel
   useEffect(() => {
@@ -233,6 +341,7 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
     const onMove = (ev: PointerEvent) => {
       if (!activated && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 8) {
         activated = true;
+        setHoveredCard(null);
       }
       if (activated) {
         const slot = computeDropSlot(ev.clientX, splitCount);
@@ -265,13 +374,18 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
   };
 
   const draggedNode = dragState ? nodes.find((n) => n.id === dragState.nodeId) : null;
+  const hoveredNode =
+    !dragState && hoveredCard ? nodes.find((n) => n.id === hoveredCard.nodeId) || null : null;
   const backdropThumb =
+    (hoveredNode && thumbnails[hoveredNode.id]) ||
     (primaryFocusedId && thumbnails[primaryFocusedId]) ||
     (nodes[activeIndex] && thumbnails[nodes[activeIndex].id]) ||
     null;
 
   return (
     <div
+      ref={overlayRef}
+      tabIndex={-1}
       className={`focus-carousel-overlay ${dragState ? 'is-dragging' : ''}`}
       onMouseMove={(e) => {
         mouseXRatioRef.current = e.clientX / Math.max(1, window.innerWidth);
@@ -323,7 +437,9 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
         <div className="carousel-stage">
           <div
             ref={trackRef}
-            className={`carousel-track ${isSmoothSnap ? 'smooth' : ''}`}
+            className={`carousel-track ${isSmoothSnap ? 'smooth' : ''} ${
+              hoveredNode ? 'has-hover' : ''
+            }`}
             style={{
               transform: `translate3d(${Math.round(window.innerWidth / 2 - trackCenterRef.current)}px, 0, 0)`,
             }}
@@ -334,14 +450,21 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
               const thumb = thumbnails[node.id];
               const isFocused = focusedSet.has(node.id);
               const isActive = i === activeIndex;
+              const isHovered = hoveredNode?.id === node.id;
               return (
                 <div
                   key={node.id}
                   className={`carousel-card ${isActive ? 'active' : ''} ${
                     isFocused ? 'focused' : ''
-                  }`}
+                  } ${isHovered ? 'hovered' : ''}`}
                   style={{ width: item.width, height: item.height }}
                   onPointerDown={startCardPointerDown(node.id)}
+                  onMouseEnter={() =>
+                    setHoveredCard({ nodeId: node.id, previewSide: 'right' })
+                  }
+                  onMouseLeave={() =>
+                    setHoveredCard((prev) => (prev?.nodeId === node.id ? null : prev))
+                  }
                 >
                   {thumb ? (
                     <img
@@ -378,16 +501,33 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
           </div>
         </div>
       ) : (
-        <div className="carousel-grid-stage">
+        <div ref={gridRef} className="carousel-grid-stage">
           {nodes.map((node, i) => {
             const fav = node.favicon || getFallbackFavicon(node.url);
             const thumb = thumbnails[node.id];
             const isFocused = focusedSet.has(node.id);
+            const isActive = i === activeIndex;
+            const isHovered = hoveredNode?.id === node.id;
             return (
               <div
                 key={node.id}
-                className={`grid-switcher-card ${isFocused ? 'focused' : ''}`}
+                ref={(el) => {
+                  gridCardRefs.current[i] = el;
+                }}
+                className={`grid-switcher-card ${isFocused ? 'focused' : ''} ${
+                  isActive ? 'active' : ''
+                } ${isHovered ? 'hovered' : ''}`}
                 onPointerDown={startCardPointerDown(node.id)}
+                onMouseEnter={(e) => {
+                  setActiveIndex(i);
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const centerX = rect.left + rect.width / 2;
+                  const previewSide = centerX < window.innerWidth * 0.5 ? 'right' : 'left';
+                  setHoveredCard({ nodeId: node.id, previewSide });
+                }}
+                onMouseLeave={() =>
+                  setHoveredCard((prev) => (prev?.nodeId === node.id ? null : prev))
+                }
               >
                 {thumb ? (
                   <img
@@ -424,12 +564,98 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
         </div>
       )}
 
+      {viewMode === 'grid' && hoveredNode && hoveredCard && (
+        <div
+          className={`grid-hover-preview-popover side-${hoveredCard.previewSide}`}
+          aria-hidden="true"
+        >
+          <div className="grid-hover-preview-surface">
+            {thumbnails[hoveredNode.id] ? (
+              <img
+                src={thumbnails[hoveredNode.id]}
+                alt=""
+                className="grid-hover-preview-img"
+                draggable={false}
+              />
+            ) : (
+              <div className="carousel-card-fallback">
+                <div className="carousel-card-icon">
+                  {hoveredNode.favicon || getFallbackFavicon(hoveredNode.url) ? (
+                    <img
+                      src={hoveredNode.favicon || getFallbackFavicon(hoveredNode.url) || ''}
+                      alt=""
+                    />
+                  ) : (
+                    <Globe size={38} />
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="grid-hover-preview-caption">
+            <div className="carousel-caption-fav">
+              {hoveredNode.favicon || getFallbackFavicon(hoveredNode.url) ? (
+                <img
+                  src={hoveredNode.favicon || getFallbackFavicon(hoveredNode.url) || ''}
+                  alt=""
+                />
+              ) : (
+                <Globe size={15} />
+              )}
+            </div>
+            <div className="carousel-caption-text">
+              <div className="carousel-card-title">
+                {hoveredNode.title || getDisplayHost(hoveredNode.url)}
+              </div>
+              <div className="carousel-card-host">{getDisplayHost(hoveredNode.url)}</div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {dragState && draggedNode && (
         <div
           className="carousel-drag-ghost"
           style={{ left: dragState.x, top: dragState.y }}
         >
-          <span>{draggedNode.title || getDisplayHost(draggedNode.url)}</span>
+          <div className="carousel-drag-ghost-surface">
+            {thumbnails[draggedNode.id] ? (
+              <img
+                src={thumbnails[draggedNode.id]}
+                alt=""
+                className="carousel-drag-ghost-img"
+                draggable={false}
+              />
+            ) : (
+              <div className="carousel-card-fallback">
+                <div className="carousel-card-icon">
+                  {draggedNode.favicon || getFallbackFavicon(draggedNode.url) ? (
+                    <img
+                      src={draggedNode.favicon || getFallbackFavicon(draggedNode.url) || ''}
+                      alt=""
+                    />
+                  ) : (
+                    <Globe size={24} />
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="carousel-drag-ghost-caption">
+            <div className="carousel-caption-fav">
+              {draggedNode.favicon || getFallbackFavicon(draggedNode.url) ? (
+                <img
+                  src={draggedNode.favicon || getFallbackFavicon(draggedNode.url) || ''}
+                  alt=""
+                />
+              ) : (
+                <Globe size={13} />
+              )}
+            </div>
+            <span className="carousel-drag-ghost-title">
+              {draggedNode.title || getDisplayHost(draggedNode.url)}
+            </span>
+          </div>
         </div>
       )}
 
@@ -452,8 +678,9 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
           </div>
         )}
 
-        <div className="carousel-mode-toggle">
+        <div className="carousel-mode-toggle" title="Press Tab to toggle Carousel / Grid">
           <button
+            tabIndex={-1}
             className={viewMode === 'carousel' ? 'active' : ''}
             onClick={() => setViewMode('carousel')}
           >
@@ -461,12 +688,16 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
             <span>Carousel</span>
           </button>
           <button
+            tabIndex={-1}
             className={viewMode === 'grid' ? 'active' : ''}
             onClick={() => setViewMode('grid')}
           >
             <LayoutGrid size={14} />
             <span>Grid</span>
           </button>
+          <kbd className="mini-kbd" style={{ marginLeft: 4, marginRight: 4, alignSelf: 'center' }}>
+            Tab
+          </kbd>
         </div>
       </div>
     </div>

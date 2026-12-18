@@ -11,7 +11,7 @@ interface ProvenanceArrowsProps {
   accentColor: string;
 }
 
-export const ProvenanceArrows: React.FC<ProvenanceArrowsProps> = ({
+export const ProvenanceArrows: React.FC<ProvenanceArrowsProps> = React.memo(({
   nodes,
   edges,
   ancestorEdgeIds,
@@ -82,7 +82,12 @@ export const ProvenanceArrows: React.FC<ProvenanceArrowsProps> = ({
           : 'url(#flownet-arrow-default)';
 
         return (
-          <g key={edge.id} style={{ opacity: dimmed ? 0.2 : 1, transition: 'opacity 180ms ease' }}>
+          <g
+            key={edge.id}
+            data-edge-source={edge.sourceId}
+            data-edge-target={edge.targetId}
+            style={{ opacity: dimmed ? 0.2 : 1, transition: 'opacity 180ms ease' }}
+          >
             {(isAncestor || isDescendant) && (
               <path
                 d={path}
@@ -107,4 +112,4 @@ export const ProvenanceArrows: React.FC<ProvenanceArrowsProps> = ({
       })}
     </svg>
   );
-};
+});

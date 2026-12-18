@@ -38,7 +38,9 @@ Top Canvas Bar
 KEYBOARD HOTKEYS (remappable in Settings -> Hotkeys)
 ----------------------------------------------------
   Ctrl + Shift + Space              Open URL / live search bar (new frame)
-  Ctrl + Shift + Z                  Zoom into hovered frame / zoom out full
+  Ctrl + Z                          Undo last browser / canvas action
+  Ctrl + Y  /  Ctrl + Shift + Z     Redo last undone action
+  Alt + Z                           Zoom into hovered frame / zoom out full
   Ctrl + F                          Toggle fullscreen focus mode on selected frame
   Ctrl + Tab                        Open focus switcher / split-screen carousel
   Esc                               Exit fullscreen focus mode or close popups/modals

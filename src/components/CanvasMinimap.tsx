@@ -17,7 +17,7 @@ const MAP_W = 216;
 const MAP_H = 136;
 const PAD = 12;
 
-export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
+export const CanvasMinimap: React.FC<CanvasMinimapProps> = React.memo(({
   nodes,
   edges,
   camera,
@@ -187,4 +187,4 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
       </svg>
     </div>
   );
-};
+});

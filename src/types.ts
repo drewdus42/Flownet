@@ -1,6 +1,7 @@
 export type WorkspaceThemeId = 'obsidian' | 'midnight' | 'emerald' | 'amethyst' | 'ember';
 
-export type BackgroundMode = 'default' | 'image';
+export type BackgroundMode = 'default' | 'image' | 'mica';
+export type MicaBackdropStyle = 'mica' | 'acrylic' | 'mica-alt';
 
 export type SearchEngineId =
   | 'google'
@@ -13,6 +14,8 @@ export type SearchEngineId =
 
 export type RemappableAction =
   | 'command-palette'
+  | 'undo'
+  | 'redo'
   | 'toggle-frame-zoom'
   | 'toggle-focus'
   | 'focus-url'
@@ -46,6 +49,7 @@ export interface CanvasFrameNode {
   zIndex: number;
   parentId?: string;
   muted?: boolean;
+  keepAlive?: boolean;
   forceDark?: boolean | null;
   createdAt: number;
 }
@@ -75,6 +79,7 @@ export interface Workspace {
   nodes: CanvasFrameNode[];
   edges: ProvenanceEdge[];
   bookmarks?: CanvasBookmarkItem[];
+  savedSplitNodeIds?: string[];
 }
 
 export interface BookmarkItem {
@@ -144,6 +149,7 @@ export interface DetectedBrowserExtension {
 
 export interface CanvasBackgroundSettings {
   mode: BackgroundMode;
+  micaStyle?: MicaBackdropStyle;
   imageUrl: string;
   blurPx: number;
   overlayHue: number;
@@ -170,4 +176,6 @@ export interface FlownetState {
   defaultFrameHeight?: number;
   matchWindowAspectRatio?: boolean;
   hideMinimap?: boolean;
+  defaultSwitcherView?: 'carousel' | 'grid';
+  dismissedUpdateVersion?: string;
 }
