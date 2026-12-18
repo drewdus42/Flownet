@@ -370,55 +370,48 @@ export function computeEdgePath(
   const toCx = to.x + to.width / 2;
   const toCy = to.y + to.height / 2;
 
-  const dx = toCx - fromCx;
-  const dy = toCy - fromCy;
+  const fromAnchors = [
+    { x: fromCx, y: from.y - CARD_HEADER_HEIGHT, nx: 0, ny: -1 },
+    { x: fromCx, y: from.y + from.height, nx: 0, ny: 1 },
+    { x: from.x, y: fromCy, nx: -1, ny: 0 },
+    { x: from.x + from.width, y: fromCy, nx: 1, ny: 0 },
+  ];
 
-  let startX: number;
-  let startY: number;
-  let endX: number;
-  let endY: number;
-  let c1x: number;
-  let c1y: number;
-  let c2x: number;
-  let c2y: number;
+  const toAnchors = [
+    { x: toCx, y: to.y - CARD_HEADER_HEIGHT - 6, nx: 0, ny: -1 },
+    { x: toCx, y: to.y + to.height + 6, nx: 0, ny: 1 },
+    { x: to.x - 6, y: toCy, nx: -1, ny: 0 },
+    { x: to.x + to.width + 6, y: toCy, nx: 1, ny: 0 },
+  ];
 
-  if (Math.abs(dx) >= Math.abs(dy) * 0.65) {
-    if (dx >= 0) {
-      startX = from.x + from.width;
-      startY = fromCy;
-      endX = to.x - 6;
-      endY = toCy;
-    } else {
-      startX = from.x;
-      startY = fromCy;
-      endX = to.x + to.width + 6;
-      endY = toCy;
+  let bestFrom = fromAnchors[1];
+  let bestTo = toAnchors[0];
+  let bestDistSq = Infinity;
+
+  for (const s of fromAnchors) {
+    for (const t of toAnchors) {
+      const ddx = t.x - s.x;
+      const ddy = t.y - s.y;
+      const dSq = ddx * ddx + ddy * ddy;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestFrom = s;
+        bestTo = t;
+      }
     }
-    const offset = Math.max(60, Math.min(240, Math.abs(endX - startX) * 0.45));
-    const dir = dx >= 0 ? 1 : -1;
-    c1x = startX + dir * offset;
-    c1y = startY;
-    c2x = endX - dir * offset;
-    c2y = endY;
-  } else {
-    if (dy >= 0) {
-      startX = fromCx;
-      startY = from.y + from.height;
-      endX = toCx;
-      endY = to.y - CARD_HEADER_HEIGHT - 6;
-    } else {
-      startX = fromCx;
-      startY = from.y - CARD_HEADER_HEIGHT;
-      endX = toCx;
-      endY = to.y + to.height + 6;
-    }
-    const offset = Math.max(60, Math.min(240, Math.abs(endY - startY) * 0.45));
-    const dir = dy >= 0 ? 1 : -1;
-    c1x = startX;
-    c1y = startY + dir * offset;
-    c2x = endX;
-    c2y = endY - dir * offset;
   }
+
+  const dist = Math.sqrt(bestDistSq);
+  const offset = Math.max(55, Math.min(220, dist * 0.4));
+
+  const startX = bestFrom.x;
+  const startY = bestFrom.y;
+  const endX = bestTo.x;
+  const endY = bestTo.y;
+  const c1x = startX + bestFrom.nx * offset;
+  const c1y = startY + bestFrom.ny * offset;
+  const c2x = endX + bestTo.nx * offset;
+  const c2y = endY + bestTo.ny * offset;
 
   return {
     path: `M ${startX.toFixed(1)} ${startY.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${endX.toFixed(1)} ${endY.toFixed(1)}`,

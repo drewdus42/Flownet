@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, EyeOff, Plus, Search, Smartphone, Trash2 } from 'lucide-react';
 import { EMOJI_CATALOG, EMOJI_CATEGORIES } from '../data/emojis';
-import { WORKSPACE_THEMES } from '../data/defaultState';
+import { resolveWorkspaceTheme, WORKSPACE_THEMES } from '../data/defaultState';
 import { Workspace, WorkspaceThemeId } from '../types';
 
 interface WorkspacePillProps {
@@ -20,7 +20,7 @@ interface WorkspacePillProps {
   ) => void;
   onUpdateWorkspace: (
     id: string,
-    patch: Partial<Pick<Workspace, 'name' | 'icon' | 'theme'>>
+    patch: Partial<Pick<Workspace, 'name' | 'icon' | 'theme' | 'customAccentColor'>>
   ) => void;
   onSendWorkspaceToPhone?: (workspace: Workspace) => void;
   onDeleteWorkspace: (id: string) => void;
@@ -53,6 +53,19 @@ export const WorkspacePill: React.FC<WorkspacePillProps> = ({
   const [emojiSearch, setEmojiSearch] = useState('');
   const [emojiCategory, setEmojiCategory] = useState<string>('All');
   const [customEmoji, setCustomEmoji] = useState('');
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDownOutside = (ev: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(ev.target as Node)) {
+        setEmojiPickerOpen(false);
+        onToggleOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDownOutside, true);
+    return () => window.removeEventListener('pointerdown', onPointerDownOutside, true);
+  }, [open, onToggleOpen]);
 
   const editingWorkspace =
     workspaces.find((w) => w.id === editingWorkspaceId) || activeWorkspace;
@@ -110,14 +123,14 @@ export const WorkspacePill: React.FC<WorkspacePillProps> = ({
   };
 
   return (
-    <div className="workspace-pill-wrap" onPointerDown={(e) => e.stopPropagation()}>
+    <div ref={wrapRef} className="workspace-pill-wrap" onPointerDown={(e) => e.stopPropagation()}>
       <div
         className={`ws-strip ${draggingFrame ? 'drop-ready' : ''}`}
         data-ws-pill="true"
       >
         {workspaces.map((ws) => {
           const isActive = ws.id === activeWorkspace.id;
-          const wsTheme = WORKSPACE_THEMES[ws.theme];
+          const wsTheme = resolveWorkspaceTheme(ws);
           const isDropHover =
             draggingFrame && !isActive && hoverDropWorkspaceId === ws.id;
 
@@ -212,28 +225,61 @@ export const WorkspacePill: React.FC<WorkspacePillProps> = ({
                 />
               </div>
               <div className="ws-themes">
-                {THEME_KEYS.map((tk) => (
-                  <button
-                    key={tk}
-                    type="button"
-                    className={`swatch ${editingWorkspace.theme === tk ? 'active' : ''}`}
-                    style={{ background: WORKSPACE_THEMES[tk].accent }}
-                    title={WORKSPACE_THEMES[tk].label}
-                    onClick={() => onUpdateWorkspace(editingWorkspace.id, { theme: tk })}
-                  >
-                    {editingWorkspace.theme === tk && <Check size={12} color="#09090d" />}
-                  </button>
-                ))}
+                {THEME_KEYS.map((tk) => {
+                  const isPresetActive =
+                    !editingWorkspace.customAccentColor && editingWorkspace.theme === tk;
+                  return (
+                    <button
+                      key={tk}
+                      type="button"
+                      className={`swatch ${isPresetActive ? 'active' : ''}`}
+                      style={{ background: WORKSPACE_THEMES[tk].accent }}
+                      title={WORKSPACE_THEMES[tk].label}
+                      onClick={() =>
+                        onUpdateWorkspace(editingWorkspace.id, {
+                          theme: tk,
+                          customAccentColor: undefined,
+                        })
+                      }
+                    >
+                      {isPresetActive && <Check size={12} color="#09090d" />}
+                    </button>
+                  );
+                })}
+                <label
+                  className={`swatch swatch-custom ${editingWorkspace.customAccentColor ? 'active' : ''}`}
+                  style={
+                    editingWorkspace.customAccentColor
+                      ? { background: editingWorkspace.customAccentColor }
+                      : undefined
+                  }
+                  title="Custom accent color"
+                >
+                  <input
+                    type="color"
+                    value={
+                      editingWorkspace.customAccentColor ||
+                      WORKSPACE_THEMES[editingWorkspace.theme]?.accent ||
+                      '#818cf8'
+                    }
+                    onChange={(e) =>
+                      onUpdateWorkspace(editingWorkspace.id, {
+                        customAccentColor: e.target.value,
+                      })
+                    }
+                  />
+                  {editingWorkspace.customAccentColor && <Check size={12} color="#09090d" />}
+                </label>
               </div>
               <div className="ws-divider" />
               <div className="ws-form-actions" style={{ justifyContent: 'space-between' }}>
-                {onSendWorkspaceToPhone ? (
+                {false && onSendWorkspaceToPhone ? (
                   <button
                     type="button"
                     className="btn-ghost-sm"
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
                     onClick={() => {
-                      onSendWorkspaceToPhone(editingWorkspace);
+                      onSendWorkspaceToPhone?.(editingWorkspace);
                       onToggleOpen(false);
                     }}
                   >

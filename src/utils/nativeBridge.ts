@@ -65,9 +65,13 @@ export interface GeckoBrowserElement extends HTMLElement {
   fullZoom?: number;
   docShellIsActive?: boolean;
   browsingContext?: {
+    mediaController?: {
+      isAudible?: boolean;
+    };
     currentWindowGlobal?: {
       getActor?: (name: string) => {
         sendAsyncMessage?: (name: string, data?: unknown) => void;
+        sendQuery?: (name: string, data?: unknown) => Promise<unknown>;
       };
     };
   };
@@ -99,11 +103,21 @@ interface GeckoGlobals {
 
 const geckoWin = window as unknown as GeckoGlobals;
 const browsers = new Map<string, GeckoBrowserElement>();
+const browserAudibleState = new Map<string, boolean>();
 const progressListeners = new Map<string, unknown>();
 const eventListeners = new Map<string, Set<(payload: unknown) => void>>();
 
 let globalPageZoom = 1.0;
 let actorBridgeInstalled = false;
+const lastMouseNavButtonAt = new Map<number, number>();
+
+function shouldEmitMouseNavButton(button: number): boolean {
+  const now = Date.now();
+  const last = lastMouseNavButtonAt.get(button) || 0;
+  if (now - last < 120) return false;
+  lastMouseNavButtonAt.set(button, now);
+  return true;
+}
 
 let lastDraggedWebImage: {
   parentId: string;
@@ -184,6 +198,27 @@ function ensureActorBridgeListener(): void {
       }
       return;
     }
+    if (detail.event === 'frame-nav') {
+      const p = (detail.payload || {}) as { id?: string; action?: string };
+      if (p.id && (p.action === 'back' || p.action === 'forward')) {
+        frameAction(p.id, p.action);
+      }
+      return;
+    }
+    if (detail.event === 'frame-mouse-button') {
+      const p = (detail.payload || {}) as {
+        id?: string;
+        button?: number;
+        ctrlKey?: boolean;
+        shiftKey?: boolean;
+        altKey?: boolean;
+        metaKey?: boolean;
+      };
+      if (typeof p.button === 'number' && shouldEmitMouseNavButton(p.button)) {
+        emitBridgeEvent('frame-mouse-button', p);
+      }
+      return;
+    }
     if (detail.event === 'frame-context-menu') {
       const p = (detail.payload || {}) as {
         id?: string;
@@ -208,6 +243,24 @@ function ensureActorBridgeListener(): void {
   window.addEventListener(
     'mousedown',
     (ev) => {
+      if (ev.button === 3 || ev.button === 4) {
+        if (document.querySelector('.hotkey-bind-btn.recording')) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!shouldEmitMouseNavButton(ev.button)) return;
+        const el = document.elementFromPoint(ev.clientX, ev.clientY);
+        const frameEl = el?.closest?.('[data-node-id]') as HTMLElement | null;
+        const targetId = frameEl?.dataset?.nodeId || '';
+        emitBridgeEvent('frame-mouse-button', {
+          id: targetId,
+          button: ev.button,
+          ctrlKey: Boolean(ev.ctrlKey),
+          shiftKey: Boolean(ev.shiftKey),
+          altKey: Boolean(ev.altKey),
+          metaKey: Boolean(ev.metaKey),
+        });
+        return;
+      }
       if (ev.button === 2) {
         chromeRockerTriggered = false;
         if (ev.ctrlKey && !ev.altKey && !ev.metaKey) {
@@ -242,6 +295,28 @@ function ensureActorBridgeListener(): void {
     },
     true
   );
+  window.addEventListener(
+    'AppCommand',
+    (ev) => {
+      const cmdEv = ev as Event & { command?: string };
+      if (cmdEv.command !== 'Back' && cmdEv.command !== 'Forward') return;
+      if (document.querySelector('.hotkey-bind-btn.recording')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const button = cmdEv.command === 'Back' ? 3 : 4;
+      if (!shouldEmitMouseNavButton(button)) return;
+      emitBridgeEvent('frame-mouse-button', {
+        id: '',
+        button,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        metaKey: false,
+      });
+    },
+    true
+  );
+
   window.addEventListener(
     'contextmenu',
     (ev) => {
@@ -1556,6 +1631,14 @@ export function registerGeckoBrowser(
   browser.addEventListener('pagetitlechanged', onTitleEvent);
   browser.addEventListener('DOMTitleChanged', onTitleEvent);
 
+  // Track native Gecko audible state directly on standalone <xul:browser> elements
+  browser.addEventListener('DOMAudioPlaybackStarted', () => {
+    browserAudibleState.set(id, true);
+  });
+  browser.addEventListener('DOMAudioPlaybackStopped', () => {
+    browserAudibleState.set(id, false);
+  });
+
   // Focus event
   browser.addEventListener('focus', () => {
     selectGeckoFrameTab(id);
@@ -1583,6 +1666,7 @@ export function unregisterGeckoBrowser(id: string, expectedBrowser?: GeckoBrowse
   }
   progressListeners.delete(id);
   browsers.delete(id);
+  browserAudibleState.delete(id);
   unregisterFrameTab(id, browser);
 }
 
@@ -1775,13 +1859,58 @@ export function focusFrameWebview(id: string): void {
   }
 }
 
+export interface MusicPlaybackState {
+  title: string;
+  artist: string;
+  album: string;
+  artwork: string;
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  hasTrack: boolean;
+}
+
+export async function queryMusicBrowserState(
+  browser: GeckoBrowserElement
+): Promise<MusicPlaybackState | null> {
+  try {
+    const actor = browser.browsingContext?.currentWindowGlobal?.getActor?.('FlownetContent');
+    if (!actor?.sendQuery) return null;
+    const res = await actor.sendQuery('Flownet:GetMusicState', {});
+    return (res as MusicPlaybackState | null) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+export function sendMusicBrowserControl(
+  browser: GeckoBrowserElement,
+  command: 'toggle' | 'next' | 'prev' | 'seek',
+  ratio?: number
+): void {
+  try {
+    const actor = browser.browsingContext?.currentWindowGlobal?.getActor?.('FlownetContent');
+    actor?.sendAsyncMessage?.('Flownet:MusicControl', { command, ratio });
+  } catch (_) {}
+}
+
+export function setMusicBrowserMuted(browser: GeckoBrowserElement, muted: boolean): void {
+  try {
+    if (muted) browser.mute?.();
+    else browser.unmute?.();
+  } catch (_) {}
+}
+
 export async function pollFramesAudio(): Promise<Record<string, boolean>> {
   const result: Record<string, boolean> = {};
   for (const [id, browser] of browsers.entries()) {
     try {
+      const muted = Boolean(browser.audioMuted);
+      const isAudible = Boolean(browser.browsingContext?.mediaController?.isAudible);
       // Only treat genuinely audible (non-muted) media as active audio;
       // silent autoplaying hero <video muted> elements must still freeze when zoomed out!
-      result[id] = Boolean(browser.audioPlaying && !browser.audioMuted);
+      result[id] =
+        !muted && Boolean(browser.audioPlaying || browserAudibleState.get(id) || isAudible);
     } catch (_) {
       result[id] = false;
     }
@@ -3305,6 +3434,14 @@ export function listenFrameEvents(handlers: {
   }) => void;
   onDoubleRightClick: (payload: { id: string }) => void;
   onShortcutFromFrame: (payload: { id: string; shortcut: string }) => void;
+  onMouseButton?: (payload: {
+    id: string;
+    button: number;
+    ctrlKey?: boolean;
+    shiftKey?: boolean;
+    altKey?: boolean;
+    metaKey?: boolean;
+  }) => void;
   onFrameFocused: (payload: { id: string }) => void;
   onContextMenu: (payload: FrameContextMenuPayload) => void;
   onWebZoom: (payload: { delta: number }) => void;
@@ -3369,6 +3506,20 @@ export function listenFrameEvents(handlers: {
     [
       'frame-shortcut',
       (p) => handlers.onShortcutFromFrame(p as { id: string; shortcut: string }),
+    ],
+    [
+      'frame-mouse-button',
+      (p) =>
+        handlers.onMouseButton?.(
+          p as {
+            id: string;
+            button: number;
+            ctrlKey?: boolean;
+            shiftKey?: boolean;
+            altKey?: boolean;
+            metaKey?: boolean;
+          }
+        ),
     ],
     ['frame-focused', (p) => handlers.onFrameFocused(p as { id: string })],
     ['frame-context-menu', (p) => handlers.onContextMenu(p as FrameContextMenuPayload)],
@@ -3922,8 +4073,10 @@ function initWindowsTaskbarIdentity(): void {
 
     const APP_ID = 'Flownet.Browser';
 
-    // Locate Flownet.exe next to runtime/ (GreD.parent/Flownet.exe)
+    // Locate Flownet.exe and app.ico next to runtime/ (GreD.parent)
     let exePath = '';
+    let icoPath = '';
+    let storedIconHandles: unknown[] = [];
     try {
       const dirsvc = Cc['@mozilla.org/file/directory_service;1']?.getService(Ci.nsIProperties) as {
         get?: (k: string, iid: unknown) => {
@@ -3936,6 +4089,25 @@ function initWindowsTaskbarIdentity(): void {
         cand.append('Flownet.exe');
         if (cand.exists()) {
           exePath = cand.path;
+        }
+      }
+      const icoCand = greDir?.parent?.clone();
+      if (icoCand) {
+        icoCand.append('app.ico');
+        if (icoCand.exists()) {
+          icoPath = icoCand.path;
+        }
+      }
+      if (!icoPath) {
+        const fallbackIco = greDir?.parent?.clone();
+        if (fallbackIco) {
+          fallbackIco.append('chrome');
+          fallbackIco.append('icons');
+          fallbackIco.append('default');
+          fallbackIco.append('flownet-canvas-window.ico');
+          if (fallbackIco.exists()) {
+            icoPath = fallbackIco.path;
+          }
         }
       }
     } catch (_) {}
@@ -4069,6 +4241,86 @@ function initWindowsTaskbarIdentity(): void {
       } finally {
         shell32.close();
       }
+
+      // 4. Explicitly set native Win32 window icons (WM_SETICON + class icons) so Alt+Tab shows Flownet instead of Firefox
+      if (icoPath) {
+        const user32 = ctypes.open('user32.dll');
+        try {
+          const LoadImageW = user32.declare(
+            'LoadImageW',
+            ctypes.winapi_abi,
+            ctypes.voidptr_t,
+            ctypes.voidptr_t,
+            ctypes.char16_t.ptr,
+            ctypes.uint32_t,
+            ctypes.int32_t,
+            ctypes.int32_t,
+            ctypes.uint32_t
+          );
+          const SendMessageW = user32.declare(
+            'SendMessageW',
+            ctypes.winapi_abi,
+            ctypes.intptr_t,
+            ctypes.voidptr_t,
+            ctypes.uint32_t,
+            ctypes.uintptr_t,
+            ctypes.intptr_t
+          );
+          const hBig = LoadImageW(
+            ctypes.voidptr_t(0),
+            icoPath,
+            1 /* IMAGE_ICON */,
+            256,
+            256,
+            0x0010 /* LR_LOADFROMFILE */
+          );
+          const hSmall = LoadImageW(
+            ctypes.voidptr_t(0),
+            icoPath,
+            1 /* IMAGE_ICON */,
+            32,
+            32,
+            0x0010 /* LR_LOADFROMFILE */
+          );
+          const hwndPtr2 = ctypes.voidptr_t(ctypes.UInt64(nativeHandle));
+          if (hBig && !hBig.isNull()) {
+            const hBigInt = ctypes.cast(hBig, ctypes.intptr_t);
+            SendMessageW(hwndPtr2, 0x0080 /* WM_SETICON */, 1 /* ICON_BIG */, hBigInt);
+            storedIconHandles.push(hBig);
+            try {
+              const SetClassLongPtrW = user32.declare(
+                'SetClassLongPtrW',
+                ctypes.winapi_abi,
+                ctypes.uintptr_t,
+                ctypes.voidptr_t,
+                ctypes.int32_t,
+                ctypes.intptr_t
+              );
+              SetClassLongPtrW(hwndPtr2, -14 /* GCLP_HICON */, hBigInt);
+            } catch (_) {}
+          }
+          if (hSmall && !hSmall.isNull()) {
+            const hSmallInt = ctypes.cast(hSmall, ctypes.intptr_t);
+            SendMessageW(hwndPtr2, 0x0080 /* WM_SETICON */, 0 /* ICON_SMALL */, hSmallInt);
+            storedIconHandles.push(hSmall);
+            try {
+              const SetClassLongPtrW = user32.declare(
+                'SetClassLongPtrW',
+                ctypes.winapi_abi,
+                ctypes.uintptr_t,
+                ctypes.voidptr_t,
+                ctypes.int32_t,
+                ctypes.intptr_t
+              );
+              SetClassLongPtrW(hwndPtr2, -34 /* GCLP_HICONSM */, hSmallInt);
+            } catch (_) {}
+          }
+        } catch (_) {
+        } finally {
+          user32.close();
+        }
+      }
+      void storedIconHandles;
     };
 
     applyIdentity();

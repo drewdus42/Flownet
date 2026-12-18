@@ -2,6 +2,7 @@ import React, { useEffect, useImperativeHandle, useMemo, useRef } from 'react';
 import { Camera, CanvasFrameNode, ProvenanceEdge } from '../types';
 import { computeEdgePath } from '../utils/geometry';
 import { getFrameBitmap } from '../utils/nativeBridge';
+import { getDisplayHost, getFallbackFavicon } from '../utils/url';
 
 export interface CanvasOverviewHandle {
   draw: (cam: Camera) => void;
@@ -299,7 +300,7 @@ export const CanvasOverviewLayer = React.memo(
             continue;
           }
 
-          // Minimal floating drag-handle header matching DOM .frame-header.minimal-drag-header
+          // Full-featured floating header matching DOM .frame-header
           const hdrY = node.y - 60;
           const hdrH = 54;
           ctx.fillStyle = isPriv ? 'rgba(24, 16, 38, 0.94)' : 'rgba(16, 17, 25, 0.95)';
@@ -312,13 +313,137 @@ export const CanvasOverviewLayer = React.memo(
           ctx.lineWidth = isInSplit ? selBorderW * 0.75 : hdrBorderW;
           ctx.strokeRect(node.x, hdrY, node.width, hdrH);
 
-          if (drawTitles) {
-            const pillW = Math.min(220, Math.max(64, node.width * 0.24));
-            const pillH = 6;
-            const pillX = node.x + (node.width - pillW) / 2;
-            const pillY = hdrY + (hdrH - pillH) / 2;
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-            ctx.fillRect(pillX, pillY, pillW, pillH);
+          if (hdrH * safeZoom >= 6) {
+            const midY = hdrY + hdrH / 2;
+
+            // Left nav buttons (←, →, ↻)
+            const navBtnXs = [node.x + 14, node.x + 42, node.x + 70];
+            ctx.save();
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+            ctx.lineWidth = Math.max(1.3, 1.15 * invZoom);
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            for (let i = 0; i < navBtnXs.length; i++) {
+              const bx = navBtnXs[i];
+              const by = midY - 11;
+              if (bx + 22 > node.x + node.width - 140) break;
+              ctx.fillRect(bx, by, 22, 22);
+              const cx = bx + 11;
+              ctx.beginPath();
+              if (i === 0) {
+                ctx.moveTo(cx + 4, midY);
+                ctx.lineTo(cx - 4, midY);
+                ctx.moveTo(cx - 1, midY - 3.5);
+                ctx.lineTo(cx - 4.5, midY);
+                ctx.lineTo(cx - 1, midY + 3.5);
+              } else if (i === 1) {
+                ctx.moveTo(cx - 4, midY);
+                ctx.lineTo(cx + 4, midY);
+                ctx.moveTo(cx + 1, midY - 3.5);
+                ctx.lineTo(cx + 4.5, midY);
+                ctx.lineTo(cx + 1, midY + 3.5);
+              } else {
+                ctx.arc(cx, midY, 4.5, -Math.PI * 0.2, Math.PI * 1.45);
+              }
+              ctx.stroke();
+            }
+            ctx.restore();
+
+            // URL bar pill with favicon + title/host
+            const urlX = node.x + 100;
+            const urlRight = Math.max(urlX + 40, node.x + node.width - 170);
+            const urlW = Math.min(node.width - 148, urlRight - urlX);
+            const urlH = 34;
+            const urlY = hdrY + 10;
+            if (urlW > 32) {
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.055)';
+              ctx.fillRect(urlX, urlY, urlW, urlH);
+              ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+              ctx.lineWidth = hdrBorderW;
+              ctx.strokeRect(urlX, urlY, urlW, urlH);
+
+              const favSize = 18;
+              const favX = urlX + 10;
+              const favY = urlY + (urlH - favSize) / 2;
+              const favUrl = node.favicon || getFallbackFavicon(node.url);
+              let favDrawn = false;
+              if (favUrl) {
+                let favImg = imageCacheRef.current.get(favUrl);
+                if (!favImg) {
+                  favImg = new Image();
+                  favImg.decoding = 'async';
+                  favImg.onload = () => {
+                    drawWithCamera(latestPropsRef.current.camera);
+                  };
+                  favImg.src = favUrl;
+                  imageCacheRef.current.set(favUrl, favImg);
+                }
+                if (favImg.complete && favImg.naturalWidth > 0) {
+                  try {
+                    ctx.drawImage(favImg, favX, favY, favSize, favSize);
+                    favDrawn = true;
+                  } catch (_) {
+                    favDrawn = false;
+                  }
+                }
+              }
+              if (!favDrawn) {
+                ctx.save();
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+                ctx.lineWidth = Math.max(1.2, 1.1 * invZoom);
+                ctx.beginPath();
+                ctx.arc(favX + favSize / 2, favY + favSize / 2, 7, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.restore();
+              }
+
+              if (drawTitles && urlW > 90) {
+                const label = node.title || getDisplayHost(node.url);
+                if (label) {
+                  ctx.save();
+                  ctx.beginPath();
+                  ctx.rect(urlX + 34, urlY + 2, urlW - 42, urlH - 4);
+                  ctx.clip();
+                  ctx.fillStyle = 'rgba(241, 243, 249, 0.82)';
+                  ctx.fillText(label, urlX + 36, midY);
+                  ctx.restore();
+                }
+              }
+            }
+
+            // Right drag-grip pill + subtle action dots + close × icon
+            const closeCx = node.x + node.width - 24;
+            const actionStart = closeCx - 28;
+            const gripRight = actionStart - 46;
+            const gripW = Math.min(72, Math.max(28, node.width * 0.08));
+            const gripX = gripRight - gripW;
+            if (gripX > urlX + urlW + 8) {
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+              ctx.fillRect(gripX, midY - 3, gripW, 6);
+            }
+
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+            for (const dx of [actionStart - 22, actionStart]) {
+              if (dx > urlX + 36) {
+                ctx.beginPath();
+                ctx.arc(dx, midY, 2.5, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+
+            const closeR = 6;
+            ctx.save();
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
+            ctx.lineWidth = Math.max(1.8, 1.5 * invZoom);
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(closeCx - closeR, midY - closeR);
+            ctx.lineTo(closeCx + closeR, midY + closeR);
+            ctx.moveTo(closeCx + closeR, midY - closeR);
+            ctx.lineTo(closeCx - closeR, midY + closeR);
+            ctx.stroke();
+            ctx.restore();
           }
 
           // Main card body + GPU-resident ImageBitmap (direct blit, zero clip mask!)

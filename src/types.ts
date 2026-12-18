@@ -22,6 +22,8 @@ export type RemappableAction =
   | 'bookmarks-vault'
   | 'fit-view'
   | 'reset-zoom'
+  | 'frame-back'
+  | 'frame-forward'
   | 'nav-left'
   | 'nav-right'
   | 'nav-up'
@@ -74,6 +76,7 @@ export interface Workspace {
   name: string;
   icon: string;
   theme: WorkspaceThemeId;
+  customAccentColor?: string;
   isPrivate?: boolean;
   camera: Camera;
   nodes: CanvasFrameNode[];
@@ -176,6 +179,8 @@ export interface FlownetState {
   defaultFrameHeight?: number;
   matchWindowAspectRatio?: boolean;
   hideMinimap?: boolean;
+  hideMusicWidget?: boolean;
+  onboardingCompleted?: boolean;
   defaultSwitcherView?: 'carousel' | 'grid';
   dismissedUpdateVersion?: string;
 }

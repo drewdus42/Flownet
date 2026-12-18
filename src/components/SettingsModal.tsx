@@ -24,6 +24,7 @@ import { computeNewFrameDimensions } from '../utils/geometry';
 import {
   DEFAULT_HOTKEYS,
   formatKeyboardEventToCombo,
+  formatMouseEventToCombo,
   HOTKEY_METADATA,
 } from '../utils/hotkeys';
 import {
@@ -46,6 +47,7 @@ interface SettingsModalProps {
   defaultFrameHeight: number;
   matchWindowAspectRatio: boolean;
   hideMinimap: boolean;
+  hideMusicWidget: boolean;
   defaultSwitcherView: 'carousel' | 'grid';
   hotkeys: HotkeyMap;
   updateResult: UpdateCheckResult | null;
@@ -59,6 +61,8 @@ interface SettingsModalProps {
   onUpdateDefaultFrameSize: (width: number, height: number) => void;
   onToggleMatchWindowAspectRatio: (enabled: boolean) => void;
   onToggleHideMinimap: (hidden: boolean) => void;
+  onToggleHideMusicWidget: (hidden: boolean) => void;
+  onStartWalkthrough: () => void;
   onUpdateDefaultSwitcherView: (view: 'carousel' | 'grid') => void;
   onToggleForceDarkSites: (enabled: boolean) => void;
   onUpdateHotkey: (action: RemappableAction, combo: string) => void;
@@ -78,6 +82,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   defaultFrameHeight,
   matchWindowAspectRatio,
   hideMinimap,
+  hideMusicWidget,
   defaultSwitcherView,
   hotkeys,
   updateResult,
@@ -91,6 +96,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateDefaultFrameSize,
   onToggleMatchWindowAspectRatio,
   onToggleHideMinimap,
+  onToggleHideMusicWidget,
+  onStartWalkthrough,
   onUpdateDefaultSwitcherView,
   onToggleForceDarkSites,
   onUpdateHotkey,
@@ -139,8 +146,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setRecordingAction(null);
       }
     };
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4 || e.button === 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        const combo = formatMouseEventToCombo(e);
+        if (combo) {
+          onUpdateHotkey(recordingAction, combo);
+          setRecordingAction(null);
+        }
+      }
+    };
+    const onAuxClick = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('auxclick', onAuxClick, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('auxclick', onAuxClick, true);
+    };
   }, [recordingAction, onUpdateHotkey]);
 
   if (!isOpen) return null;
@@ -238,48 +268,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     className={background.mode === 'mica' ? 'active' : ''}
                     onClick={() =>
-                      onUpdateBackground({
-                        mode: 'mica',
-                        micaStyle: background.micaStyle || 'acrylic',
-                        overlayAlpha: Math.min(background.overlayAlpha, 0.25),
-                      })
+                      onUpdateBackground(
+                        background.mode === 'mica'
+                          ? { mode: 'mica', micaStyle: 'acrylic' }
+                          : {
+                              mode: 'mica',
+                              micaStyle: 'acrylic',
+                              blurPx: 6,
+                              overlayHue: 250,
+                              overlaySaturation: 60,
+                              overlayLightness: 0,
+                              overlayAlpha: 0.79,
+                            }
+                      )
                     }
                   >
                     <Sparkles size={14} />
-                    <span>Glass / Mica</span>
+                    <span>Glass / Acrylic</span>
                   </button>
                 </div>
               </div>
-
-              {background.mode === 'mica' && (
-                <div className="setting-group">
-                  <label className="setting-label">Glass Material Style</label>
-                  <div className="segmented-control three-col">
-                    <button
-                      className={(background.micaStyle || 'acrylic') === 'mica' ? 'active' : ''}
-                      onClick={() => onUpdateBackground({ micaStyle: 'mica' })}
-                    >
-                      Mica
-                    </button>
-                    <button
-                      className={(background.micaStyle || 'acrylic') === 'acrylic' ? 'active' : ''}
-                      onClick={() => onUpdateBackground({ micaStyle: 'acrylic' })}
-                    >
-                      Acrylic
-                    </button>
-                    <button
-                      className={(background.micaStyle || 'acrylic') === 'mica-alt' ? 'active' : ''}
-                      onClick={() => onUpdateBackground({ micaStyle: 'mica-alt' })}
-                    >
-                      Mica Alt
-                    </button>
-                  </div>
-                  <span className="setting-help">
-                    Uses native Windows 11 DWM Mica/Acrylic (and compositor blur on Linux/macOS).
-                    Adjust Color Overlay Opacity below to tint or brighten the glass.
-                  </span>
-                </div>
-              )}
 
               {background.mode === 'image' && (
                 <div className="setting-group">
@@ -540,6 +548,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                   <span>Hide minimap</span>
                 </label>
+                <label className="checkbox-row" style={{ marginTop: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={hideMusicWidget}
+                    onChange={(e) => onToggleHideMusicWidget(e.target.checked)}
+                  />
+                  <span>Disable music widget (YouTube Music / Spotify)</span>
+                </label>
               </div>
 
               <div className="setting-block">
@@ -564,6 +580,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Press Tab while the frame switcher is open to flip between Carousel and Grid.
                 </span>
               </div>
+
+              <div className="setting-group" style={{ marginTop: 14 }}>
+                <label className="setting-label">Getting Started</label>
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={onStartWalkthrough}
+                >
+                  <Sparkles size={13} />
+                  <span>Launch Interactive Walkthrough</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -571,7 +599,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="settings-section">
               <div className="hotkeys-hdr">
                 <span className="setting-help">
-                  Click any binding and press a new key combo. Press Esc to cancel.
+                  Click any binding and press a new key combo or mouse button (e.g. MB4 / MB5). Press Esc to cancel.
                 </span>
                 <button className="btn-ghost-sm" onClick={onResetHotkeys}>
                   <RotateCcw size={13} />
@@ -592,7 +620,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => setRecordingAction(isRec ? null : meta.action)}
                       >
                         {isRec
-                          ? 'Press keys...'
+                          ? 'Press key or mouse button...'
                           : hotkeys[meta.action] || DEFAULT_HOTKEYS[meta.action]}
                       </button>
                     </div>

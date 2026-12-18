@@ -1,10 +1,16 @@
-import { FlownetState, WorkspaceThemeId } from '../types';
+import { FlownetState, Workspace, WorkspaceThemeId } from '../types';
 import { DEFAULT_HOTKEYS } from '../utils/hotkeys';
 
-export const WORKSPACE_THEMES: Record<
-  WorkspaceThemeId,
-  { label: string; bg: string; dot: string; accent: string; accentSoft: string; glow: string }
-> = {
+export interface ResolvedWorkspaceTheme {
+  label: string;
+  bg: string;
+  dot: string;
+  accent: string;
+  accentSoft: string;
+  glow: string;
+}
+
+export const WORKSPACE_THEMES: Record<WorkspaceThemeId, ResolvedWorkspaceTheme> = {
   obsidian: {
     label: 'Obsidian',
     bg: '#09090d',
@@ -46,6 +52,27 @@ export const WORKSPACE_THEMES: Record<
     glow: 'radial-gradient(circle at 50% 0%, rgba(249, 115, 22, 0.12), transparent 55%)',
   },
 };
+
+export function resolveWorkspaceTheme(
+  ws: Pick<Workspace, 'theme' | 'customAccentColor'>
+): ResolvedWorkspaceTheme {
+  const base = WORKSPACE_THEMES[ws.theme] || WORKSPACE_THEMES.obsidian;
+  const raw = (ws.customAccentColor || '').trim();
+  const match = raw.match(/^#?([0-9a-f]{6})$/i);
+  if (!match) return base;
+  const hex = match[1];
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  return {
+    ...base,
+    label: 'Custom',
+    accent: `#${hex.toLowerCase()}`,
+    accentSoft: `rgba(${r}, ${g}, ${b}, 0.18)`,
+    dot: `rgba(${r}, ${g}, ${b}, 0.2)`,
+    glow: `radial-gradient(circle at 50% 0%, rgba(${r}, ${g}, ${b}, 0.14), transparent 55%)`,
+  };
+}
 
 export function createInitialState(): FlownetState {
   return {
@@ -92,17 +119,20 @@ export function createInitialState(): FlownetState {
     forceDarkSites: false,
     globalPageZoom: 1,
     background: {
-      mode: 'default',
+      mode: 'mica',
+      micaStyle: 'acrylic',
       imageUrl: '',
-      blurPx: 8,
-      overlayHue: 230,
-      overlaySaturation: 25,
-      overlayLightness: 7,
-      overlayAlpha: 0.45,
+      blurPx: 6,
+      overlayHue: 250,
+      overlaySaturation: 60,
+      overlayLightness: 0,
+      overlayAlpha: 0.79,
       showDotGrid: true,
     },
     searchEngine: 'google',
     customSearchUrl: '',
     hotkeys: { ...DEFAULT_HOTKEYS },
+    hideMusicWidget: false,
+    onboardingCompleted: false,
   };
 }

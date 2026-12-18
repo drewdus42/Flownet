@@ -10,6 +10,8 @@ export const DEFAULT_HOTKEYS: HotkeyMap = {
   'bookmarks-vault': 'Ctrl+B',
   'fit-view': 'Ctrl+1',
   'reset-zoom': 'Ctrl+0',
+  'frame-back': 'MB4',
+  'frame-forward': 'MB5',
   'nav-left': 'Ctrl+ArrowLeft',
   'nav-right': 'Ctrl+ArrowRight',
   'nav-up': 'Ctrl+ArrowUp',
@@ -69,6 +71,16 @@ export const HOTKEY_METADATA: HotkeyMeta[] = [
     description: 'Reset canvas zoom back to 100%',
   },
   {
+    action: 'frame-back',
+    label: 'Frame Back',
+    description: 'Navigate back in the active or hovered frame (mouse button or key combo)',
+  },
+  {
+    action: 'frame-forward',
+    label: 'Frame Forward',
+    description: 'Navigate forward in the active or hovered frame (mouse button or key combo)',
+  },
+  {
     action: 'nav-left',
     label: 'Focus Frame Left',
     description: 'Jump to the closest frame to the left while zoomed in',
@@ -125,6 +137,52 @@ export function comboHasModifier(combo: string): boolean {
   return combo.includes('Ctrl+') || combo.includes('Alt+');
 }
 
+function mouseButtonToken(button: number): string | null {
+  if (button === 3) return 'MB4';
+  if (button === 4) return 'MB5';
+  if (button === 1) return 'MB3';
+  return null;
+}
+
+export function formatMouseEventToCombo(e: {
+  button: number;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+}): string | null {
+  const token = mouseButtonToken(e.button);
+  if (!token) return null;
+  const parts: string[] = [];
+  if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
+  if (e.altKey) parts.push('Alt');
+  if (e.shiftKey) parts.push('Shift');
+  parts.push(token);
+  return parts.join('+');
+}
+
+export function matchMouseHotkey(
+  input: {
+    button: number;
+    ctrlKey?: boolean;
+    shiftKey?: boolean;
+    altKey?: boolean;
+    metaKey?: boolean;
+  },
+  hotkeys: HotkeyMap
+): RemappableAction | null {
+  const pressed = formatMouseEventToCombo(input);
+  if (!pressed) return null;
+  const merged: HotkeyMap = { ...DEFAULT_HOTKEYS, ...(hotkeys || {}) };
+  for (const [action, binding] of Object.entries(merged) as Array<[RemappableAction, string]>) {
+    if (!binding) continue;
+    if (binding.toLowerCase() === pressed.toLowerCase()) {
+      return action;
+    }
+  }
+  return null;
+}
+
 export function matchHotkeyEvent(
   e: {
     ctrlKey: boolean;
@@ -140,8 +198,10 @@ export function matchHotkeyEvent(
   const pressed = formatKeyboardEventToCombo(e);
   if (!pressed) return null;
 
-  for (const [action, binding] of Object.entries(hotkeys) as Array<[RemappableAction, string]>) {
+  const merged: HotkeyMap = { ...DEFAULT_HOTKEYS, ...(hotkeys || {}) };
+  for (const [action, binding] of Object.entries(merged) as Array<[RemappableAction, string]>) {
     if (!binding) continue;
+    if (/\bMB[0-9]+$/i.test(binding)) continue;
     if (binding.toLowerCase() === pressed.toLowerCase()) {
       if (isEditableTarget && !comboHasModifier(binding)) return null;
       return action;

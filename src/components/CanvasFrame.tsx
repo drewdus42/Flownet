@@ -131,7 +131,6 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   const host = getDisplayHost(node.url);
   const isFullscreen = Boolean(splitSlot);
   const isInSplitView = Boolean(splitSlot && splitSlot.count > 1);
-  const showFullHeader = isFullscreen || isZoomFocused;
   const isImageFrame = node.kind === 'image';
   const isExtensionFrame = !isImageFrame && /^(chrome-extension|extension):\/\//i.test(node.url);
 
@@ -521,57 +520,6 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
             <X size={16} />
           </button>
         </div>
-      ) : !showFullHeader ? (
-      <div
-        className="frame-header minimal-drag-header"
-        onPointerDown={handleHeaderPointerDown}
-        title={node.title || host}
-      >
-        <div
-          className="frame-favicon frame-favicon-draggable"
-          title="Drag favicon to right bookmark bar to save on this canvas"
-          onPointerDown={(e) => {
-            if (e.button !== 0) return;
-            e.stopPropagation();
-            e.preventDefault();
-            onSelect(node.id);
-            onFaviconDragStart?.(node, e.clientX, e.clientY);
-          }}
-        >
-          {favicon ? <img src={favicon} alt="" draggable={false} /> : <Globe size={16} />}
-        </div>
-        {isPrivate && (
-          <span
-            className="private-frame-badge"
-            title="Private Frame — isolated cookies, no history, no saved logins"
-          >
-            <EyeOff size={12} />
-          </span>
-        )}
-        {node.keepAlive && (
-          <button
-            type="button"
-            className="keep-alive-badge"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleKeepAlive?.(node.id);
-            }}
-            title="Keep Frame Alive enabled — click to allow pausing when zoomed out"
-          >
-            <Zap size={12} />
-          </button>
-        )}
-        <div className="frame-minimal-drag-handle" title="Drag to move frame">
-          <span className="frame-minimal-drag-pill" aria-hidden="true" />
-        </div>
-        <button
-          className="frame-btn danger"
-          onClick={() => onClose(node.id)}
-          title="Close Frame"
-        >
-          <X size={17} />
-        </button>
-      </div>
       ) : (
       <div className="frame-header" onPointerDown={handleHeaderPointerDown}>
         <div className="frame-nav-btns">

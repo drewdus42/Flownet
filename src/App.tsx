@@ -32,13 +32,15 @@ import { DownloadsModal } from './components/DownloadsModal';
 import { ExtensionsModal } from './components/ExtensionsModal';
 import { FaviconDock } from './components/FaviconDock';
 import { FocusCarousel } from './components/FocusCarousel';
+import { MusicWidget } from './components/MusicWidget';
+import { OnboardingWalkthrough } from './components/OnboardingWalkthrough';
 import { PasswordsModal } from './components/PasswordsModal';
 import { ProvenanceArrows } from './components/ProvenanceArrows';
 import { SettingsModal } from './components/SettingsModal';
 import { SyncModal } from './components/SyncModal';
 import { UpdateModal } from './components/UpdateModal';
 import { WorkspacePill } from './components/WorkspacePill';
-import { createInitialState, WORKSPACE_THEMES } from './data/defaultState';
+import { createInitialState, resolveWorkspaceTheme } from './data/defaultState';
 import {
   BrowserExtensionInfo,
   Camera,
@@ -69,7 +71,7 @@ import {
   DEFAULT_CARD_WIDTH,
   findNearestNodeInDirection,
 } from './utils/geometry';
-import { DEFAULT_HOTKEYS, matchHotkeyEvent } from './utils/hotkeys';
+import { DEFAULT_HOTKEYS, matchHotkeyEvent, matchMouseHotkey } from './utils/hotkeys';
 import {
   adjustFramePageZoom,
   captureFrameBitmapOnly,
@@ -154,9 +156,15 @@ export const App: React.FC = () => {
     Record<string, { fadeTimer: number; clearTimer: number }>
   >({});
   const hoveredNodeIdRef = useRef<string | null>(null);
+  const selectedNodeIdRef = useRef<string | null>(null);
+  const zoomedNodeIdRef = useRef<string | null>(null);
+  selectedNodeIdRef.current = selectedNodeId;
+  zoomedNodeIdRef.current = zoomedNodeId;
   const lastFourFingerAtRef = useRef<number>(0);
   const [carouselOpen, setCarouselOpen] = useState(false);
   const [canvasSwitcherOpen, setCanvasSwitcherOpen] = useState(false);
+  const [walkthroughOpen, setWalkthroughOpen] = useState(false);
+  const walkthroughAutoShownRef = useRef(false);
   const [isPanning, setIsPanning] = useState(false);
 
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
@@ -362,7 +370,8 @@ export const App: React.FC = () => {
     );
   }, [state.workspaces, state.activeWorkspaceId]);
 
-  const theme = WORKSPACE_THEMES[activeWorkspace.theme] || WORKSPACE_THEMES.obsidian;
+  const theme = resolveWorkspaceTheme(activeWorkspace);
+  const SHOW_PHONE_SYNC_UI = false;
 
   // Keep each visited canvas mounted for the session so switching canvases is instant with zero reloads
   useEffect(() => {
@@ -398,13 +407,12 @@ export const App: React.FC = () => {
     carouselOpen ||
     canvasSwitcherOpen;
 
-  // Sync native Windows 11 Mica/Acrylic & Linux/macOS compositor glass backdrop live
+  // Sync native Windows 11 Acrylic & Linux/macOS compositor glass backdrop live
   useEffect(() => {
     const mode = state.background.mode;
-    const style =
-      mode === 'mica' ? state.background.micaStyle || 'acrylic' : 'none';
+    const style = mode === 'mica' ? 'acrylic' : 'none';
     setWindowBackdropMaterial(style);
-  }, [state.background.mode, state.background.micaStyle]);
+  }, [state.background.mode]);
 
   // Silent background check for GitHub Releases updates on startup
   const runUpdateCheck = useCallback(async (openPromptOnAvailable: boolean, manual = false) => {
@@ -683,6 +691,12 @@ export const App: React.FC = () => {
     if (!hydrated) return;
     void listBrowserExtensions().then(setInstalledExtensions);
     void getWindowState().then((s) => setIsWindowMaximized(Boolean(s.maximized)));
+    if (!walkthroughAutoShownRef.current) {
+      walkthroughAutoShownRef.current = true;
+      if (!stateRef.current.onboardingCompleted) {
+        setWalkthroughOpen(true);
+      }
+    }
   }, [hydrated]);
 
   // Poll native WebView2 real audio playback (distinguishes silent video vs real audio!)
@@ -1859,6 +1873,20 @@ export const App: React.FC = () => {
       },
       onShortcutFromFrame: ({ id, shortcut }) => {
         frameShortcutRef.current(id, shortcut);
+      },
+      onMouseButton: (payload) => {
+        const action = matchMouseHotkey(payload, stateRef.current.hotkeys);
+        if (!action) return;
+        const targetId =
+          payload.id ||
+          hoveredNodeIdRef.current ||
+          zoomedNodeIdRef.current ||
+          selectedNodeIdRef.current;
+        if (action === 'frame-back' && targetId) {
+          void frameAction(targetId, 'back');
+        } else if (action === 'frame-forward' && targetId) {
+          void frameAction(targetId, 'forward');
+        }
       },
       onFrameFocused: ({ id }) => {
         setSelectedNodeId(id);
@@ -3280,21 +3308,28 @@ export const App: React.FC = () => {
     }
   };
 
+  const wheelModalBlockingRef = useRef(false);
+  wheelModalBlockingRef.current =
+    workspaceMenuOpen ||
+    paletteOpen ||
+    bookmarksOpen ||
+    Boolean(bookmarkPromptNode) ||
+    passwordsOpen ||
+    downloadsOpen ||
+    extensionsOpen ||
+    settingsOpen ||
+    updateModalOpen ||
+    Boolean(activeExtPopup) ||
+    carouselOpen ||
+    canvasSwitcherOpen;
+  const isInFocusModeRef = useRef(false);
+  isInFocusModeRef.current = isInFocusMode;
+
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if (
-        workspaceMenuOpen ||
-        paletteOpen ||
-        bookmarksOpen ||
-        Boolean(bookmarkPromptNode) ||
-        passwordsOpen ||
-        downloadsOpen ||
-        extensionsOpen ||
-        settingsOpen ||
-        carouselOpen
-      ) {
+      if (wheelModalBlockingRef.current) {
         return;
       }
       const targetEl = e.target as HTMLElement | null;
@@ -3329,7 +3364,7 @@ export const App: React.FC = () => {
 
       e.preventDefault();
 
-      if (isInFocusMode) return;
+      if (isInFocusModeRef.current) return;
 
       const rect = el.getBoundingClientRect();
       const px = e.clientX - rect.left;
@@ -3387,18 +3422,6 @@ export const App: React.FC = () => {
       cancelWheelZoomAnim();
     };
   }, [
-    workspaceMenuOpen,
-    paletteOpen,
-    bookmarksOpen,
-    bookmarkPromptNode,
-    passwordsOpen,
-    downloadsOpen,
-    extensionsOpen,
-    settingsOpen,
-    updateModalOpen,
-    activeExtPopup,
-    carouselOpen,
-    isInFocusMode,
     applyCameraDirect,
     scheduleCameraCommit,
     cancelWheelZoomAnim,
@@ -3642,6 +3665,12 @@ export const App: React.FC = () => {
           }
           updateCamera((c) => ({ ...c, zoom: 1 }));
         }
+      } else if (action === 'frame-back' && !isEditable) {
+        const targetId = zoomedNodeId || hoveredNodeIdRef.current || selectedNodeId;
+        if (targetId) void frameAction(targetId, 'back');
+      } else if (action === 'frame-forward' && !isEditable) {
+        const targetId = zoomedNodeId || hoveredNodeIdRef.current || selectedNodeId;
+        if (targetId) void frameAction(targetId, 'forward');
       } else if (action === 'toggle-focus') {
         if (isInFocusMode) {
           setFocusedNodeIds([]);
@@ -4465,6 +4494,7 @@ export const App: React.FC = () => {
             >
               <Puzzle size={15} />
             </button>
+            {SHOW_PHONE_SYNC_UI && (
             <button
               className="hud-btn"
               onClick={() => setSyncOpen(true)}
@@ -4472,6 +4502,7 @@ export const App: React.FC = () => {
             >
               <Smartphone size={15} />
             </button>
+            )}
             <button
               className="hud-btn"
               onClick={() => setSettingsOpen(true)}
@@ -4519,6 +4550,24 @@ export const App: React.FC = () => {
           )}
         </>
       )}
+
+      {/* Persistent Bottom-Left Music Widget (YouTube Music / Spotify) */}
+      {!state.hideMusicWidget && <MusicWidget hidden={isInFocusMode} />}
+
+      {/* First-Time Interactive Walkthrough */}
+      <OnboardingWalkthrough
+        isOpen={walkthroughOpen}
+        hotkeys={state.hotkeys}
+        paletteOpen={paletteOpen}
+        onComplete={() => {
+          setWalkthroughOpen(false);
+          setState((prev) => ({ ...prev, onboardingCompleted: true }));
+        }}
+        onSkip={() => {
+          setWalkthroughOpen(false);
+          setState((prev) => ({ ...prev, onboardingCompleted: true }));
+        }}
+      />
 
       {/* Ctrl+Tab Focus Carousel & Split-Screen Switcher */}
       <FocusCarousel
@@ -4909,6 +4958,7 @@ export const App: React.FC = () => {
                   </span>
                 </button>
 
+                {SHOW_PHONE_SYNC_UI && (
                 <button
                   type="button"
                   className="frame-ext-popover-item"
@@ -4933,6 +4983,7 @@ export const App: React.FC = () => {
                   </span>
                   <span className="frame-ext-popover-name">Send to Phone</span>
                 </button>
+                )}
 
                 <button
                   type="button"
@@ -5097,6 +5148,7 @@ export const App: React.FC = () => {
         defaultFrameHeight={state.defaultFrameHeight ?? DEFAULT_CARD_HEIGHT}
         matchWindowAspectRatio={Boolean(state.matchWindowAspectRatio)}
         hideMinimap={Boolean(state.hideMinimap)}
+        hideMusicWidget={Boolean(state.hideMusicWidget)}
         defaultSwitcherView={state.defaultSwitcherView || 'carousel'}
         hotkeys={state.hotkeys}
         updateResult={updateResult}
@@ -5134,6 +5186,14 @@ export const App: React.FC = () => {
         onToggleHideMinimap={(hidden) =>
           setState((prev) => ({ ...prev, hideMinimap: hidden }))
         }
+        onToggleHideMusicWidget={(hidden) =>
+          setState((prev) => ({ ...prev, hideMusicWidget: hidden }))
+        }
+        onStartWalkthrough={() => {
+          setSettingsOpen(false);
+          setFocusedNodeIds([]);
+          setWalkthroughOpen(true);
+        }}
         onUpdateDefaultSwitcherView={(view) =>
           setState((prev) => ({ ...prev, defaultSwitcherView: view }))
         }

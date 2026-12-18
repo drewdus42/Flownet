@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EyeOff, Layers } from 'lucide-react';
-import { WORKSPACE_THEMES } from '../data/defaultState';
+import { resolveWorkspaceTheme } from '../data/defaultState';
 import { Workspace } from '../types';
 
 interface CanvasSwitcherProps {
@@ -138,7 +138,7 @@ export const CanvasSwitcher: React.FC<CanvasSwitcherProps> = ({
 
         <div ref={gridRef} className="canvas-switcher-grid">
           {workspaces.map((ws, idx) => {
-            const wsTheme = WORKSPACE_THEMES[ws.theme] || WORKSPACE_THEMES.obsidian;
+            const wsTheme = resolveWorkspaceTheme(ws);
             const isSelected = idx === selectedIndex;
             const isCurrent = ws.id === activeWorkspaceId;
 

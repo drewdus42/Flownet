@@ -61,6 +61,21 @@ export class FlownetContentParent extends JSWindowActorParent {
           eventName = "frame-focused";
           payload = { id };
           break;
+        case "Flownet:FrameNav":
+          eventName = "frame-nav";
+          payload = { id, action: message.data?.action || "" };
+          break;
+        case "Flownet:MouseButton":
+          eventName = "frame-mouse-button";
+          payload = {
+            id,
+            button: message.data?.button,
+            ctrlKey: Boolean(message.data?.ctrlKey),
+            shiftKey: Boolean(message.data?.shiftKey),
+            altKey: Boolean(message.data?.altKey),
+            metaKey: Boolean(message.data?.metaKey),
+          };
+          break;
         case "Flownet:ImageDragStart":
           eventName = "image-drag-start";
           payload = {
