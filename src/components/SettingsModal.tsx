@@ -6,6 +6,7 @@ import {
   RemappableAction,
   SearchEngineId,
 } from '../types';
+import { computeNewFrameDimensions } from '../utils/geometry';
 import {
   DEFAULT_HOTKEYS,
   formatKeyboardEventToCombo,
@@ -21,10 +22,12 @@ interface SettingsModalProps {
   forceDarkSites: boolean;
   defaultFrameWidth: number;
   defaultFrameHeight: number;
+  matchWindowAspectRatio: boolean;
   hotkeys: HotkeyMap;
   onUpdateBackground: (patch: Partial<CanvasBackgroundSettings>) => void;
   onUpdateSearchEngine: (engine: SearchEngineId, customUrl?: string) => void;
   onUpdateDefaultFrameSize: (width: number, height: number) => void;
+  onToggleMatchWindowAspectRatio: (enabled: boolean) => void;
   onToggleForceDarkSites: (enabled: boolean) => void;
   onUpdateHotkey: (action: RemappableAction, combo: string) => void;
   onResetHotkeys: () => void;
@@ -41,10 +44,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   forceDarkSites,
   defaultFrameWidth,
   defaultFrameHeight,
+  matchWindowAspectRatio,
   hotkeys,
   onUpdateBackground,
   onUpdateSearchEngine,
   onUpdateDefaultFrameSize,
+  onToggleMatchWindowAspectRatio,
   onToggleForceDarkSites,
   onUpdateHotkey,
   onResetHotkeys,
@@ -404,6 +409,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   ))}
                 </div>
+                <label className="checkbox-row" style={{ marginTop: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={matchWindowAspectRatio}
+                    onChange={(e) => onToggleMatchWindowAspectRatio(e.target.checked)}
+                  />
+                  <span>Open new frames in the aspect ratio of the main app window</span>
+                </label>
+                {matchWindowAspectRatio && (() => {
+                  const winW = Math.round(window.innerWidth || 1440);
+                  const winH = Math.round(window.innerHeight || 900);
+                  const preview = computeNewFrameDimensions(
+                    defaultFrameWidth,
+                    defaultFrameHeight,
+                    true,
+                    winW,
+                    winH
+                  );
+                  return (
+                    <span className="setting-help" style={{ display: 'block', marginTop: 6 }}>
+                      Current window: {winW} × {winH} → new frames open at {preview.width} × {preview.height}px
+                    </span>
+                  );
+                })()}
               </div>
             </div>
           )}

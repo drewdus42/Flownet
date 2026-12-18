@@ -38,7 +38,9 @@ interface CanvasFrameProps {
   isBookmarked: boolean;
   isDarkForced: boolean;
   extensions: BrowserExtensionInfo[];
+  enabledExtensionCount: number;
   activeExtPopupId: string | null;
+  isExtMenuOpen?: boolean;
   splitSlot?: { index: number; count: number } | null;
   isDomFullscreen?: boolean;
   isPrivate?: boolean;
@@ -61,6 +63,7 @@ interface CanvasFrameProps {
     ext: BrowserExtensionInfo,
     anchorRect: DOMRect
   ) => void;
+  onToggleExtensionsMenu: (node: CanvasFrameNode, anchorRect: DOMRect) => void;
   onToggleMute: (node: CanvasFrameNode) => void;
   onToggleDark: (node: CanvasFrameNode) => void;
   onBookmarkClick: (node: CanvasFrameNode) => void;
@@ -84,7 +87,9 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
   isBookmarked,
   isDarkForced,
   extensions,
+  enabledExtensionCount,
   activeExtPopupId,
+  isExtMenuOpen = false,
   splitSlot,
   isDomFullscreen = false,
   isPrivate = false,
@@ -103,6 +108,7 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
   onNavigate,
   onAction,
   onToggleExtensionPopup,
+  onToggleExtensionsMenu,
   onToggleMute,
   onToggleDark,
   onBookmarkClick,
@@ -478,29 +484,43 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = ({
 
         <div className="frame-drag-spacer" title="Drag to move frame" />
 
-        {extensions.length > 0 && (
-          <div className="frame-ext-group">
-            {extensions.map((ext) => (
-              <button
-                key={ext.id}
-                className={`frame-btn frame-ext-btn ${
-                  activeExtPopupId === ext.id ? 'ext-active' : ''
-                }`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleExtensionPopup(node, ext, e.currentTarget.getBoundingClientRect());
-                }}
-                title={ext.name}
-              >
-                {ext.iconDataUrl ? (
-                  <img src={ext.iconDataUrl} alt={ext.name} className="frame-ext-icon" />
-                ) : (
-                  <Puzzle size={14} />
-                )}
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="frame-ext-group">
+          {extensions.map((ext) => (
+            <button
+              key={ext.id}
+              className={`frame-btn frame-ext-btn ${
+                activeExtPopupId === ext.id ? 'ext-active' : ''
+              }`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleExtensionPopup(node, ext, e.currentTarget.getBoundingClientRect());
+              }}
+              title={`${ext.name} (this frame)`}
+            >
+              {ext.iconDataUrl ? (
+                <img src={ext.iconDataUrl} alt={ext.name} className="frame-ext-icon" />
+              ) : (
+                <Puzzle size={14} />
+              )}
+            </button>
+          ))}
+          <button
+            className={`frame-btn frame-ext-btn frame-ext-menu-btn ${
+              isExtMenuOpen ? 'ext-active' : ''
+            }`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleExtensionsMenu(node, e.currentTarget.getBoundingClientRect());
+            }}
+            title={
+              enabledExtensionCount > 0
+                ? `Extensions for ${host} (${enabledExtensionCount})`
+                : `Extensions for ${host}`
+            }
+          >
+            <Puzzle size={14} />
+          </button>
+        </div>
 
         <div className="frame-right-btns">
           <button

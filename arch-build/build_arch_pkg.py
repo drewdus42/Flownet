@@ -2,18 +2,33 @@ import io
 import os
 import tarfile
 import time
+import urllib.request
 from pathlib import Path
 
-ROOT = Path(r"C:\Users\davis\OneDrive\Desktop\Flownet-Firefox")
+ROOT = Path(__file__).resolve().parent.parent
 ARCH_BUILD = ROOT / "arch-build"
 OUT_DIR = ROOT / "release" / "arch"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
+PKG_VER = "1.0.1"
+PKG_REL = "1"
+FIREFOX_URL = "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
 FIREFOX_TAR = ARCH_BUILD / "firefox-linux64.tar.xz"
 PAYLOAD_TAR = OUT_DIR / "flownet-arch-payload.tar.gz"
-PKG_TAR = OUT_DIR / "flownet-browser-1.0.0-1-x86_64.pkg.tar.gz"
+PKG_TAR = OUT_DIR / f"flownet-browser-{PKG_VER}-{PKG_REL}-x86_64.pkg.tar.gz"
 
 NOW = int(time.time())
+
+if not FIREFOX_TAR.is_file():
+    print(f"Downloading Firefox Linux x86_64 runtime to {FIREFOX_TAR}...")
+    req = urllib.request.Request(FIREFOX_URL, headers={"User-Agent": "Flownet-Builder/1.0"})
+    with urllib.request.urlopen(req) as resp, open(FIREFOX_TAR, "wb") as out_f:
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            out_f.write(chunk)
+    print(f"Downloaded {FIREFOX_TAR} ({FIREFOX_TAR.stat().st_size} bytes)")
 
 
 def read_lf(path: Path) -> bytes:
@@ -125,9 +140,9 @@ for _, data, _ in extra_files:
 pkginfo = f"""# Generated for Arch Linux pacman
 pkgname = flownet-browser
 pkgbase = flownet-browser
-pkgver = 1.0.0-1
+pkgver = {PKG_VER}-{PKG_REL}
 pkgdesc = Flownet Spatial Canvas Browser (Gecko Edition)
-url = https://github.com/flownet
+url = https://github.com/drewdus42/Flownet
 builddate = {NOW}
 packager = Flownet Builder <flownet@localhost>
 size = {total_size}

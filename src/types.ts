@@ -130,6 +130,7 @@ export interface BrowserExtensionInfo {
   popupUrl?: string | null;
   optionsUrl?: string | null;
   iconDataUrl?: string | null;
+  hasAction?: boolean;
 }
 
 export interface DetectedBrowserExtension {
@@ -167,4 +168,5 @@ export interface FlownetState {
   pinnedExtensionIds?: string[];
   defaultFrameWidth?: number;
   defaultFrameHeight?: number;
+  matchWindowAspectRatio?: boolean;
 }

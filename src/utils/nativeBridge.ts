@@ -796,8 +796,10 @@ export function registerGeckoBrowser(
   active: boolean = true
 ): void {
   ensureActorBridgeListener();
+  ensureGBrowserShim();
   browser.setAttribute('data-flownet-frame-id', id);
   browsers.set(id, browser);
+  const nativeTab = registerFrameTab(id, browser, Boolean(muted));
   try {
     if (typeof browser.fullZoom === 'number') {
       browser.fullZoom = globalPageZoom;
@@ -820,10 +822,11 @@ export function registerGeckoBrowser(
         },
         onLocationChange(
           wp: { isTopLevel?: boolean; browsingContext?: { parent?: unknown } } | null,
-          _req: unknown,
+          req: unknown,
           location: { spec?: string } | null,
           flags?: number
         ) {
+          notifyTabsProgressListeners('onLocationChange', browser, wp, req, location, flags ?? 0);
           // Ignore subframe (iframe) navigations such as Google RotateCookiesPage,
           // consentmanager crossdomain frames, Cloudflare Turnstile, and hidden embeds.
           if (!wp?.isTopLevel) return;
@@ -840,12 +843,24 @@ export function registerGeckoBrowser(
             emitBridgeEvent('frame-navigated', { id, url: spec });
           }
           if (browser.contentTitle) {
+            nativeTab.label = browser.contentTitle;
             emitBridgeEvent('frame-title', { id, title: browser.contentTitle });
           }
         },
-        onStateChange(wp: { isTopLevel?: boolean } | null) {
+        onStateChange(
+          wp: { isTopLevel?: boolean } | null,
+          req: unknown,
+          stateFlags: number,
+          status: number
+        ) {
+          notifyTabsProgressListeners('onStateChange', browser, wp, req, stateFlags, status);
           if (!wp?.isTopLevel) return;
+          const isStart = (stateFlags & 0x1) !== 0;
+          const isStop = (stateFlags & 0x10) !== 0;
+          if (isStart) nativeTab.setAttribute('busy', 'true');
+          else if (isStop) nativeTab.removeAttribute('busy');
           if (browser.contentTitle) {
+            nativeTab.label = browser.contentTitle;
             emitBridgeEvent('frame-title', { id, title: browser.contentTitle });
           }
         },
@@ -864,6 +879,7 @@ export function registerGeckoBrowser(
     try {
       const title = browser.contentTitle || browser.getAttribute('title') || '';
       if (title) {
+        nativeTab.label = title;
         emitBridgeEvent('frame-title', { id, title });
       }
       const spec = browser.currentURI?.spec;
@@ -878,6 +894,7 @@ export function registerGeckoBrowser(
 
   // Focus event
   browser.addEventListener('focus', () => {
+    selectGeckoFrameTab(id);
     emitBridgeEvent('frame-focused', { id });
   });
 
@@ -902,6 +919,7 @@ export function unregisterGeckoBrowser(id: string, expectedBrowser?: GeckoBrowse
   }
   progressListeners.delete(id);
   browsers.delete(id);
+  unregisterFrameTab(id, browser);
 }
 
 export function setFrameActive(id: string, active: boolean): void {
@@ -960,6 +978,8 @@ export function setFrameMuted(id: string, muted: boolean): void {
   try {
     if (muted) browser.mute?.();
     else browser.unmute?.();
+    const tab = frameTabs.get(id);
+    if (tab) tab.muted = muted;
   } catch (_) {}
 }
 
@@ -1010,6 +1030,7 @@ export function closeFrameWebview(id: string): void {
 }
 
 export function focusFrameWebview(id: string): void {
+  selectGeckoFrameTab(id);
   const browser = browsers.get(id);
   if (browser) {
     try {
@@ -1396,17 +1417,468 @@ export async function importBrowserBookmarks(
   return [];
 }
 
+// ============================================================
+// Gecko gBrowser Tab Shim & Per-Frame WebExtension Integration
+// ============================================================
+interface FlownetNativeTab extends HTMLDivElement {
+  flownetFrameId: string;
+  linkedBrowser: GeckoBrowserElement;
+  linkedPanel: string;
+  selected: boolean;
+  pinned: boolean;
+  hidden: boolean;
+  muted: boolean;
+  muteReason: string | null;
+  soundPlaying: boolean;
+  lastAccessed: number;
+  userContextId: number;
+  openerTab: FlownetNativeTab | null;
+  undiscardable: boolean;
+  label: string;
+  image: string;
+  documentGlobal: Window;
+  readonly index: number;
+}
+
+interface GeckoExtensionRuntime {
+  id: string;
+  name?: string;
+  remote?: boolean;
+  remoteType?: string;
+  principal?: unknown;
+  policy?: { browsingContextGroupId?: number };
+  baseURI?: { resolve: (rel: string) => string; spec?: string };
+  manifest?: {
+    action?: { default_popup?: string; default_icon?: string | Record<string, string>; default_title?: string };
+    browser_action?: { default_popup?: string; default_icon?: string | Record<string, string>; default_title?: string };
+    page_action?: { default_popup?: string; default_icon?: string | Record<string, string>; default_title?: string };
+    options_ui?: { page?: string };
+    options_page?: string;
+    icons?: Record<string, string>;
+  };
+  tabManager?: {
+    addActiveTabPermission?: (tab: FlownetNativeTab) => void;
+    activateScripts?: (tab: FlownetNativeTab) => void;
+  };
+  apiManager?: {
+    global?: {
+      browserAction?: { for?: (ext: GeckoExtensionRuntime) => { action?: { triggerClickOrPopup?: (tab: FlownetNativeTab, info?: unknown) => string | null; getPopupUrl?: (tab: FlownetNativeTab) => string | null; dispatchClick?: (tab: FlownetNativeTab, info?: unknown) => void } } };
+      action?: { for?: (ext: GeckoExtensionRuntime) => { action?: { triggerClickOrPopup?: (tab: FlownetNativeTab, info?: unknown) => string | null; getPopupUrl?: (tab: FlownetNativeTab) => string | null; dispatchClick?: (tab: FlownetNativeTab, info?: unknown) => void } } };
+    };
+  };
+}
+
+const frameTabs = new Map<string, FlownetNativeTab>();
+const browserToTab = new WeakMap<GeckoBrowserElement, FlownetNativeTab>();
+const tabsProgressListeners = new Set<Record<string, (...args: unknown[]) => void>>();
+let selectedFrameTabId: string | null = null;
+let tabShimContainer: HTMLDivElement | null = null;
+let gBrowserShimInstalled = false;
+let addonObserversInstalled = false;
+
+function getTabList(): FlownetNativeTab[] {
+  return Array.from(frameTabs.values());
+}
+
+function getSelectedNativeTab(): FlownetNativeTab | null {
+  if (selectedFrameTabId) {
+    const t = frameTabs.get(selectedFrameTabId);
+    if (t) return t;
+  }
+  const first = frameTabs.values().next().value;
+  return first ?? null;
+}
+
+function notifyTabsProgressListeners(method: string, ...args: unknown[]): void {
+  for (const listener of tabsProgressListeners) {
+    try {
+      const fn = listener?.[method];
+      if (typeof fn === 'function') {
+        fn.apply(listener, args);
+      }
+    } catch (_) {}
+  }
+}
+
+function ensureGBrowserShim(): void {
+  if (gBrowserShimInstalled) return;
+  gBrowserShimInstalled = true;
+
+  if (!tabShimContainer && document.body) {
+    const div = document.createElement('div');
+    div.id = 'flownet-tab-shim-container';
+    div.style.display = 'none';
+    document.body.appendChild(div);
+    tabShimContainer = div;
+  }
+
+  const gBrowserObj = {
+    get tabs(): FlownetNativeTab[] {
+      return getTabList();
+    },
+    get visibleTabs(): FlownetNativeTab[] {
+      return getTabList();
+    },
+    get browsers(): GeckoBrowserElement[] {
+      return getTabList().map((t) => t.linkedBrowser);
+    },
+    get selectedTab(): FlownetNativeTab | null {
+      return getSelectedNativeTab();
+    },
+    set selectedTab(tab: FlownetNativeTab | null) {
+      if (tab?.flownetFrameId) {
+        selectGeckoFrameTab(tab.flownetFrameId);
+      }
+    },
+    get selectedTabs(): FlownetNativeTab[] {
+      const cur = getSelectedNativeTab();
+      return cur ? [cur] : [];
+    },
+    get multiSelectedTabs(): FlownetNativeTab[] {
+      const cur = getSelectedNativeTab();
+      return cur ? [cur] : [];
+    },
+    get selectedBrowser(): GeckoBrowserElement | null {
+      return getSelectedNativeTab()?.linkedBrowser ?? null;
+    },
+    getTabForBrowser(browser: GeckoBrowserElement | null): FlownetNativeTab | null {
+      if (!browser) return null;
+      const direct = browserToTab.get(browser);
+      if (direct) return direct;
+      const fid = browser.getAttribute?.('data-flownet-frame-id');
+      return fid ? frameTabs.get(fid) ?? null : null;
+    },
+    getIcon(tab: FlownetNativeTab | null): string {
+      return tab?.image || '';
+    },
+    getSuccessor(): FlownetNativeTab | null {
+      return null;
+    },
+    addTabsProgressListener(listener: Record<string, (...args: unknown[]) => void>): void {
+      if (listener) tabsProgressListeners.add(listener);
+    },
+    removeTabsProgressListener(listener: Record<string, (...args: unknown[]) => void>): void {
+      if (listener) tabsProgressListeners.delete(listener);
+    },
+    addTab(url: string): FlownetNativeTab | null {
+      if (typeof url === 'string' && url) {
+        emitBridgeEvent('spawn-child-frame', {
+          parentId: selectedFrameTabId || '',
+          url,
+        });
+      }
+      return getSelectedNativeTab();
+    },
+    removeTab(_tab: FlownetNativeTab): void {
+      // Managed by Flownet React state
+    },
+    loadURI(uri: { spec?: string } | string): void {
+      const spec = typeof uri === 'string' ? uri : uri?.spec;
+      const b = getSelectedNativeTab()?.linkedBrowser;
+      if (b && spec) {
+        try {
+          b.setAttribute('src', spec);
+        } catch (_) {}
+      }
+    },
+  };
+
+  const w = window as unknown as Record<string, unknown>;
+  if (!w.gBrowser) {
+    w.gBrowser = gBrowserObj;
+  }
+  if (!w.gBrowserInit) {
+    w.gBrowserInit = {
+      isAdoptingTab: () => false,
+      delayedStartupFinished: true,
+    };
+  }
+}
+
+function registerFrameTab(
+  id: string,
+  browser: GeckoBrowserElement,
+  muted: boolean
+): FlownetNativeTab {
+  ensureGBrowserShim();
+  const existing = frameTabs.get(id);
+  if (existing) {
+    existing.linkedBrowser = browser;
+    browserToTab.set(browser, existing);
+    return existing;
+  }
+
+  const el = document.createElement('div') as FlownetNativeTab;
+  el.setAttribute('data-flownet-tab-id', id);
+  el.flownetFrameId = id;
+  el.linkedBrowser = browser;
+  el.linkedPanel = `flownet-panel-${id}`;
+  el.selected = frameTabs.size === 0;
+  el.pinned = false;
+  el.hidden = false;
+  el.muted = muted;
+  el.muteReason = null;
+  el.soundPlaying = false;
+  el.lastAccessed = Date.now();
+  el.userContextId = Number(browser.getAttribute('usercontextid') || 0);
+  el.openerTab = null;
+  el.undiscardable = true;
+  el.label = '';
+  el.image = '';
+  if (!('documentGlobal' in el)) {
+    Object.defineProperty(el, 'documentGlobal', {
+      configurable: true,
+      get() {
+        return window;
+      },
+    });
+  }
+  Object.defineProperty(el, 'index', {
+    configurable: true,
+    get() {
+      const idx = getTabList().indexOf(el);
+      return idx >= 0 ? idx : 0;
+    },
+  });
+
+  if (!tabShimContainer && document.body) {
+    const div = document.createElement('div');
+    div.id = 'flownet-tab-shim-container';
+    div.style.display = 'none';
+    document.body.appendChild(div);
+    tabShimContainer = div;
+  }
+  tabShimContainer?.appendChild(el);
+
+  frameTabs.set(id, el);
+  browserToTab.set(browser, el);
+  if (!selectedFrameTabId) {
+    selectedFrameTabId = id;
+    el.selected = true;
+  }
+
+  try {
+    el.dispatchEvent(new CustomEvent('TabOpen', { bubbles: true, detail: { adoptedTab: null } }));
+  } catch (_) {}
+
+  return el;
+}
+
+function unregisterFrameTab(id: string, browser?: GeckoBrowserElement): void {
+  const tab = frameTabs.get(id);
+  if (!tab) return;
+  try {
+    tab.dispatchEvent(new CustomEvent('TabClose', { bubbles: true, detail: { adoptedBy: null } }));
+  } catch (_) {}
+  frameTabs.delete(id);
+  if (browser) browserToTab.delete(browser);
+  tab.remove();
+  if (selectedFrameTabId === id) {
+    const next = frameTabs.keys().next().value ?? null;
+    selectedFrameTabId = next;
+    if (next) {
+      const nextTab = frameTabs.get(next);
+      if (nextTab) {
+        nextTab.selected = true;
+        try {
+          nextTab.dispatchEvent(new CustomEvent('TabSelect', { bubbles: true }));
+        } catch (_) {}
+      }
+    }
+  }
+}
+
+export function selectGeckoFrameTab(id: string): FlownetNativeTab | null {
+  ensureGBrowserShim();
+  const target = frameTabs.get(id);
+  if (!target) return null;
+  const changed = selectedFrameTabId !== id;
+  selectedFrameTabId = id;
+  for (const [fid, tab] of frameTabs.entries()) {
+    tab.selected = fid === id;
+  }
+  target.lastAccessed = Date.now();
+  if (changed) {
+    try {
+      target.dispatchEvent(new CustomEvent('TabSelect', { bubbles: true }));
+    } catch (_) {}
+  }
+  return target;
+}
+
 // Gecko AddonManager integration for Firefox WebExtensions
-async function getAddonManager(): Promise<Record<string, (...args: unknown[]) => Promise<unknown>> | null> {
+async function getAddonManager(): Promise<Record<string, (...args: unknown[]) => unknown> | null> {
   try {
     const mod = geckoWin.ChromeUtils?.importESModule('resource://gre/modules/AddonManager.sys.mjs');
-    return (mod?.AddonManager as Record<string, (...args: unknown[]) => Promise<unknown>>) ?? null;
+    return (mod?.AddonManager as Record<string, (...args: unknown[]) => unknown>) ?? null;
   } catch {
     return null;
   }
 }
 
+function getExtensionParent(): {
+  GlobalManager?: { extensionMap?: Map<string, GeckoExtensionRuntime> };
+  apiManager?: { emit?: (event: string, ...args: unknown[]) => void };
+} | null {
+  try {
+    const mod = geckoWin.ChromeUtils?.importESModule('resource://gre/modules/ExtensionParent.sys.mjs');
+    return (
+      (mod?.ExtensionParent as {
+        GlobalManager?: { extensionMap?: Map<string, GeckoExtensionRuntime> };
+        apiManager?: { emit?: (event: string, ...args: unknown[]) => void };
+      }) ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
+function getLiveGeckoExtension(extId: string): GeckoExtensionRuntime | null {
+  try {
+    const w = window as unknown as {
+      WebExtensionPolicy?: { getByID?: (id: string) => { extension?: GeckoExtensionRuntime } | null };
+    };
+    const fromPolicy = w.WebExtensionPolicy?.getByID?.(extId)?.extension;
+    if (fromPolicy) return fromPolicy;
+  } catch (_) {}
+  try {
+    const ep = getExtensionParent();
+    return ep?.GlobalManager?.extensionMap?.get(extId) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveExtAssetUrl(ext: GeckoExtensionRuntime | null, relPath?: string | null): string | null {
+  if (!relPath) return null;
+  if (/^(moz-extension|chrome|data|https?):/i.test(relPath)) return relPath;
+  try {
+    return ext?.baseURI?.resolve(relPath) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function pickManifestIcon(ext: GeckoExtensionRuntime | null): string | null {
+  const m = ext?.manifest;
+  if (!m) return null;
+  const actionIcon = m.action?.default_icon ?? m.browser_action?.default_icon ?? m.page_action?.default_icon;
+  if (typeof actionIcon === 'string') {
+    return resolveExtAssetUrl(ext, actionIcon);
+  }
+  const iconDict = (actionIcon && typeof actionIcon === 'object' ? actionIcon : null) ?? m.icons;
+  if (iconDict && typeof iconDict === 'object') {
+    const preferred = ['64', '48', '32', '128', '96', '24', '16'];
+    for (const k of preferred) {
+      if (iconDict[k]) return resolveExtAssetUrl(ext, iconDict[k]);
+    }
+    const firstVal = Object.values(iconDict)[0];
+    if (firstVal) return resolveExtAssetUrl(ext, firstVal);
+  }
+  return null;
+}
+
+function buildExtensionInfoFromAddon(a: {
+  id: string;
+  name?: string;
+  version?: string;
+  description?: string;
+  isActive?: boolean;
+  userDisabled?: boolean;
+  iconURL?: string;
+  icon64URL?: string;
+  optionsURL?: string;
+}): BrowserExtensionInfo {
+  const ext = getLiveGeckoExtension(a.id);
+  const manifest = ext?.manifest;
+  const actionObj = manifest?.action ?? manifest?.browser_action ?? manifest?.page_action;
+  const rawPopup = actionObj?.default_popup ?? null;
+  const popupUrl = resolveExtAssetUrl(ext, rawPopup);
+  const rawOptions = manifest?.options_ui?.page ?? manifest?.options_page ?? a.optionsURL ?? null;
+  const optionsUrl = resolveExtAssetUrl(ext, rawOptions);
+  const iconDataUrl = a.icon64URL || a.iconURL || pickManifestIcon(ext) || null;
+  const hasAction = Boolean(actionObj || popupUrl);
+
+  return {
+    id: a.id,
+    name: a.name || ext?.name || a.id,
+    version: a.version || '',
+    description: a.description || '',
+    path: a.id,
+    enabled: !a.userDisabled && Boolean(a.isActive),
+    iconDataUrl,
+    popupUrl,
+    optionsUrl,
+    hasAction,
+  };
+}
+
+function ensureAddonObservers(): void {
+  if (addonObserversInstalled) return;
+  addonObserversInstalled = true;
+
+  // Listen to AddonManager lifecycle changes so newly installed/removed extensions show up live
+  void getAddonManager().then((AM) => {
+    if (!AM || typeof AM.addAddonListener !== 'function') return;
+    try {
+      const notify = (status: 'installed' | 'error', addon?: { id?: string; name?: string }) => {
+        emitBridgeEvent('extension-install-status', {
+          status,
+          message: addon?.name ? `Extension updated: ${addon.name}` : 'Extensions updated',
+        });
+      };
+      AM.addAddonListener({
+        onInstalled: (addon: { id?: string; name?: string }) => notify('installed', addon),
+        onUninstalled: (addon: { id?: string; name?: string }) => notify('installed', addon),
+        onEnabled: (addon: { id?: string; name?: string }) => notify('installed', addon),
+        onDisabled: (addon: { id?: string; name?: string }) => notify('installed', addon),
+      });
+    } catch (_) {}
+  });
+
+  // Handle "Add to Firefox" confirmation notifications from addons.mozilla.org inside frames
+  try {
+    const w = window as unknown as {
+      Services?: {
+        obs?: {
+          addObserver?: (obs: { observe: (subject: unknown, topic: string) => void }, topic: string) => void;
+        };
+      };
+    };
+    const obs = w.Services?.obs;
+    if (obs?.addObserver) {
+      const installObserver = {
+        observe(subject: unknown, topic: string) {
+          try {
+            const info = (subject as { wrappedJSObject?: Record<string, unknown> })?.wrappedJSObject ??
+              (subject as Record<string, unknown>);
+            if (!info) return;
+            if (topic === 'addon-install-confirmation') {
+              const addon = info.addon as { name?: string } | undefined;
+              const confirmFn = info.confirm as (() => void) | undefined;
+              const cancelFn = info.cancel as (() => void) | undefined;
+              const name = addon?.name || 'this Firefox extension';
+              if (window.confirm(`Install "${name}" in Flownet?`)) {
+                confirmFn?.();
+              } else {
+                cancelFn?.();
+              }
+            } else if (topic === 'addon-install-blocked') {
+              const installFn = info.install as (() => void) | undefined;
+              installFn?.();
+            }
+          } catch (_) {}
+        },
+      };
+      obs.addObserver(installObserver, 'addon-install-confirmation');
+      obs.addObserver(installObserver, 'addon-install-blocked');
+    }
+  } catch (_) {}
+}
+
 export async function listBrowserExtensions(): Promise<BrowserExtensionInfo[]> {
+  ensureGBrowserShim();
+  ensureAddonObservers();
   const AM = await getAddonManager();
   if (!AM) return [];
   try {
@@ -1418,29 +1890,69 @@ export async function listBrowserExtensions(): Promise<BrowserExtensionInfo[]> {
       isActive: boolean;
       userDisabled: boolean;
       iconURL?: string;
+      icon64URL?: string;
+      optionsURL?: string;
       isSystem?: boolean;
       hidden?: boolean;
     }>;
     return addons
       .filter((a) => !a.isSystem && !a.hidden)
-      .map((a) => ({
-        id: a.id,
-        name: a.name || a.id,
-        version: a.version || '',
-        description: a.description || '',
-        path: a.id,
-        enabled: !a.userDisabled && a.isActive,
-        iconUrl: a.iconURL || undefined,
-      }));
+      .map((a) => buildExtensionInfoFromAddon(a));
   } catch {
     return [];
   }
 }
 
 export async function addBrowserExtension(
-  _path: string
+  filePath: string
 ): Promise<{ ok: boolean; extension?: BrowserExtensionInfo; error?: string }> {
-  return { ok: false, error: 'Install Firefox extensions directly from addons.mozilla.org.' };
+  const AM = await getAddonManager();
+  if (!AM) return { ok: false, error: 'AddonManager unavailable.' };
+  try {
+    const w = window as unknown as {
+      Cc?: Record<string, { createInstance: (iid: unknown) => { initWithPath: (p: string) => void; isDirectory: () => boolean; exists: () => boolean } }>;
+      Ci?: { nsIFile?: unknown };
+    };
+    const file = w.Cc?.['@mozilla.org/file/local;1']?.createInstance(w.Ci?.nsIFile);
+    if (!file) return { ok: false, error: 'File access unavailable.' };
+    file.initWithPath(filePath);
+    if (!file.exists()) {
+      return { ok: false, error: `Path does not exist: ${filePath}` };
+    }
+    if (file.isDirectory()) {
+      const addon = (await AM.installTemporaryAddon(file)) as {
+        id: string;
+        name?: string;
+        version?: string;
+        description?: string;
+        isActive?: boolean;
+        userDisabled?: boolean;
+        iconURL?: string;
+        icon64URL?: string;
+        optionsURL?: string;
+      };
+      return { ok: true, extension: buildExtensionInfoFromAddon(addon) };
+    }
+    const install = (await AM.getInstallForFile(file)) as {
+      install: () => Promise<void>;
+      addon?: {
+        id: string;
+        name?: string;
+        version?: string;
+        description?: string;
+        isActive?: boolean;
+        userDisabled?: boolean;
+        iconURL?: string;
+        icon64URL?: string;
+        optionsURL?: string;
+      };
+    };
+    await install.install();
+    const extension = install.addon ? buildExtensionInfoFromAddon(install.addon) : undefined;
+    return { ok: true, extension };
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
 }
 
 export async function setBrowserExtensionEnabled(
@@ -1479,7 +1991,31 @@ export async function removeBrowserExtension(
 }
 
 export async function pickExtensionFolder(): Promise<string | null> {
-  return null;
+  try {
+    const w = window as unknown as {
+      Cc?: Record<string, { createInstance: (iid: unknown) => {
+        init: (bc: unknown, title: string, mode: number) => void;
+        appendFilter: (title: string, filter: string) => void;
+        open: (cb: (result: number) => void) => void;
+        file?: { path?: string };
+      } }>;
+      Ci?: { nsIFilePicker?: { modeOpen: number; returnOK: number } };
+      browsingContext?: unknown;
+    };
+    const fp = w.Cc?.['@mozilla.org/filepicker;1']?.createInstance(w.Ci?.nsIFilePicker);
+    const modeOpen = w.Ci?.nsIFilePicker?.modeOpen ?? 0;
+    const returnOK = w.Ci?.nsIFilePicker?.returnOK ?? 0;
+    if (!fp) return null;
+    fp.init(w.browsingContext ?? window, 'Select Firefox Extension (.xpi)', modeOpen);
+    fp.appendFilter('Firefox Extension (*.xpi)', '*.xpi');
+    return await new Promise<string | null>((resolve) => {
+      fp.open((res) => {
+        resolve(res === returnOK ? fp.file?.path ?? null : null);
+      });
+    });
+  } catch {
+    return null;
+  }
 }
 
 export async function detectBrowserExtensions(): Promise<DetectedBrowserExtension[]> {
@@ -1487,12 +2023,88 @@ export async function detectBrowserExtensions(): Promise<DetectedBrowserExtensio
 }
 
 export async function installStoreExtension(
-  _input: string
+  input: string
 ): Promise<{ ok: boolean; extension?: BrowserExtensionInfo; error?: string }> {
-  return { ok: false, error: 'Browse addons.mozilla.org in a Flownet frame to install extensions.' };
+  const trimmed = input.trim();
+  if (!trimmed) return { ok: false, error: 'Enter a Firefox Add-ons URL, slug, or .xpi URL.' };
+  const AM = await getAddonManager();
+  if (!AM) return { ok: false, error: 'AddonManager unavailable.' };
+
+  try {
+    let xpiUrl = '';
+    if (/^https?:\/\/.*\.xpi(\?.*)?$/i.test(trimmed)) {
+      xpiUrl = trimmed;
+    } else {
+      const amoMatch = trimmed.match(/addons\.mozilla\.org\/(?:[^/]+\/)?(?:firefox\/)?addon\/([^/?#]+)/i);
+      const slug = amoMatch ? amoMatch[1] : trimmed.replace(/^\/+|\/+$/g, '');
+      if (!slug || /\s/.test(slug)) {
+        return {
+          ok: false,
+          error: 'Paste a Firefox Add-ons (addons.mozilla.org) URL, add-on slug, or .xpi link.',
+        };
+      }
+      const resp = await fetch(
+        `https://addons.mozilla.org/api/v5/addons/addon/${encodeURIComponent(slug)}/`
+      );
+      if (!resp.ok) {
+        return {
+          ok: false,
+          error: `Could not find "${slug}" on addons.mozilla.org (HTTP ${resp.status}).`,
+        };
+      }
+      const meta = (await resp.json()) as {
+        current_version?: { file?: { url?: string }; files?: Array<{ url?: string }> };
+      };
+      xpiUrl =
+        meta.current_version?.file?.url ||
+        meta.current_version?.files?.[0]?.url ||
+        '';
+      if (!xpiUrl) {
+        return { ok: false, error: `No downloadable .xpi file found for "${slug}".` };
+      }
+    }
+
+    const install = (await AM.getInstallForURL(xpiUrl)) as {
+      install: () => Promise<void>;
+      addon?: {
+        id: string;
+        name?: string;
+        version?: string;
+        description?: string;
+        isActive?: boolean;
+        userDisabled?: boolean;
+        iconURL?: string;
+        icon64URL?: string;
+        optionsURL?: string;
+      };
+    };
+    await install.install();
+    const extension = install.addon ? buildExtensionInfoFromAddon(install.addon) : undefined;
+    return { ok: true, extension };
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
 }
 
-export function openExtensionPopup(_params: {
+// ============================================================
+// Floating Per-Frame Gecko WebExtension Popup Host
+// ============================================================
+let activePopupOverlay: HTMLDivElement | null = null;
+let activePopupCleanup: (() => void) | null = null;
+
+export function closeExtensionPopup(): void {
+  if (activePopupCleanup) {
+    const fn = activePopupCleanup;
+    activePopupCleanup = null;
+    fn();
+  }
+  if (activePopupOverlay) {
+    activePopupOverlay.remove();
+    activePopupOverlay = null;
+  }
+}
+
+export function openExtensionPopup(params: {
   extId: string;
   cardId: string;
   url: string;
@@ -1502,9 +2114,206 @@ export function openExtensionPopup(_params: {
   screenY: number;
   width?: number;
   height?: number;
-}): void {}
+}): void {
+  closeExtensionPopup();
+  ensureGBrowserShim();
 
-export function closeExtensionPopup(): void {}
+  // Switch gBrowser.selectedTab to THIS specific frame so browser.tabs.query({ active: true })
+  // and activeTab permissions target this frame's page!
+  const targetTab = selectGeckoFrameTab(params.cardId);
+  const ext = getLiveGeckoExtension(params.extId);
+
+  if (ext && targetTab) {
+    try {
+      ext.tabManager?.addActiveTabPermission?.(targetTab);
+      ext.tabManager?.activateScripts?.(targetTab);
+    } catch (_) {}
+  }
+
+  // Check if this extension has a live browserAction/action controller in Gecko
+  let resolvedPopupUrl = params.url || '';
+  if (ext && targetTab) {
+    try {
+      const apiGlobal = ext.apiManager?.global;
+      const actionCtrl =
+        apiGlobal?.action?.for?.(ext)?.action ??
+        apiGlobal?.browserAction?.for?.(ext)?.action;
+      if (actionCtrl?.triggerClickOrPopup) {
+        const triggered = actionCtrl.triggerClickOrPopup(targetTab, { button: 0, modifiers: [] });
+        if (triggered) {
+          resolvedPopupUrl = triggered;
+        } else if (!resolvedPopupUrl) {
+          // Click-only extension (action.onClicked fired, no popup UI to show)
+          emitBridgeEvent('ext-popup-closed', {});
+          return;
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (!resolvedPopupUrl) {
+    emitBridgeEvent('ext-popup-closed', {});
+    return;
+  }
+
+  const initialW = Math.min(760, Math.max(280, params.width ?? 380));
+  const initialH = Math.min(600, Math.max(220, params.height ?? 480));
+  const margin = 10;
+
+  const clampPos = (x: number, y: number, w: number, h: number) => {
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const left = Math.max(margin, Math.min(x, vw - w - margin));
+    const top = Math.max(46, Math.min(y, vh - h - margin));
+    return { left, top };
+  };
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'flownet-ext-popup-host';
+  backdrop.className = 'ext-popup-backdrop';
+
+  const card = document.createElement('div');
+  card.className = 'ext-popup-window';
+  const pos = clampPos(params.screenX, params.screenY, initialW, initialH);
+  card.style.left = `${pos.left}px`;
+  card.style.top = `${pos.top}px`;
+  card.style.width = `${initialW}px`;
+  card.style.height = `${initialH}px`;
+
+  const XUL_NS = 'http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul';
+  const browser = document.createElementNS(XUL_NS, 'browser') as unknown as GeckoBrowserElement & {
+    messageManager?: {
+      loadFrameScript?: (url: string, allowDelayedLoad: boolean, runInGlobalScope?: boolean) => void;
+      sendAsyncMessage?: (name: string, data?: unknown) => void;
+      addMessageListener?: (name: string, listener: { receiveMessage: (msg: { name: string; data?: Record<string, unknown> }) => void }) => void;
+      removeMessageListener?: (name: string, listener: { receiveMessage: (msg: { name: string; data?: Record<string, unknown> }) => void }) => void;
+    };
+    fixupAndLoadURIString?: (uri: string, opts?: Record<string, unknown>) => void;
+  };
+  browser.setAttribute('type', 'content');
+  browser.setAttribute('class', 'gecko-ext-popup-browser');
+  browser.setAttribute('disableglobalhistory', 'true');
+  browser.setAttribute('messagemanagergroup', 'webext-browsers');
+  browser.setAttribute('webextension-view-type', 'popup');
+  browser.setAttribute('constrainpopups', 'false');
+  browser.setAttribute('flex', '1');
+
+  if (ext?.policy?.browsingContextGroupId) {
+    browser.setAttribute(
+      'initialBrowsingContextGroupId',
+      String(ext.policy.browsingContextGroupId)
+    );
+  }
+  if (ext?.remote !== false) {
+    browser.setAttribute('remote', 'true');
+    if (ext?.remoteType) {
+      browser.setAttribute('remoteType', ext.remoteType);
+    }
+    browser.setAttribute('maychangeremoteness', 'true');
+  }
+
+  card.appendChild(browser);
+  backdrop.appendChild(card);
+  document.body.appendChild(backdrop);
+  activePopupOverlay = backdrop;
+
+  const dismiss = () => {
+    closeExtensionPopup();
+    emitBridgeEvent('ext-popup-closed', {});
+  };
+
+  const onBackdropPointerDown = (e: PointerEvent) => {
+    if (e.target === backdrop) {
+      e.stopPropagation();
+      dismiss();
+    }
+  };
+  const onCardPointerDown = (e: PointerEvent) => {
+    e.stopPropagation();
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      dismiss();
+    }
+  };
+
+  backdrop.addEventListener('pointerdown', onBackdropPointerDown);
+  card.addEventListener('pointerdown', onCardPointerDown);
+  window.addEventListener('keydown', onKeyDown, true);
+
+  const msgListener = {
+    receiveMessage(msg: { name: string; data?: Record<string, unknown> }) {
+      if (msg.name === 'Extension:BrowserResized' && msg.data) {
+        const w = Number(msg.data.width);
+        const h = Number(msg.data.height);
+        if (Number.isFinite(w) && w > 80 && Number.isFinite(h) && h > 60) {
+          const nextW = Math.min(760, Math.max(260, Math.ceil(w) + 2));
+          const nextH = Math.min(600, Math.max(160, Math.ceil(h) + 2));
+          const nextPos = clampPos(params.screenX + (initialW - nextW), params.screenY, nextW, nextH);
+          card.style.width = `${nextW}px`;
+          card.style.height = `${nextH}px`;
+          card.style.left = `${nextPos.left}px`;
+          card.style.top = `${nextPos.top}px`;
+        }
+      }
+    },
+  };
+
+  const onDomWindowClose = (e: Event) => {
+    e.preventDefault();
+    dismiss();
+  };
+
+  let initDone = false;
+  const initPopupBrowser = () => {
+    if (initDone) return;
+    initDone = true;
+    try {
+      const ep = getExtensionParent();
+      ep?.apiManager?.emit?.('extension-browser-inserted', browser);
+      const mm = browser.messageManager;
+      if (mm) {
+        mm.addMessageListener?.('Extension:BrowserResized', msgListener);
+        mm.loadFrameScript?.('chrome://extensions/content/ext-browser-content.js', false, true);
+        mm.sendAsyncMessage?.('Extension:InitBrowser', {
+          allowScriptsToClose: true,
+          blockParser: false,
+          fixedWidth: false,
+          maxWidth: 760,
+          maxHeight: 600,
+          stylesheets: [],
+        });
+      }
+      browser.addEventListener('DOMWindowClose', onDomWindowClose);
+      if (typeof browser.fixupAndLoadURIString === 'function' && ext?.principal) {
+        browser.fixupAndLoadURIString(resolvedPopupUrl, {
+          triggeringPrincipal: ext.principal,
+        });
+      } else {
+        browser.setAttribute('src', resolvedPopupUrl);
+      }
+    } catch (_) {
+      try {
+        browser.setAttribute('src', resolvedPopupUrl);
+      } catch (_) {}
+    }
+  };
+
+  browser.addEventListener('XULFrameLoaderCreated', initPopupBrowser, { once: true });
+  // Fallback if frame loader was already created synchronously
+  window.setTimeout(initPopupBrowser, 40);
+
+  activePopupCleanup = () => {
+    backdrop.removeEventListener('pointerdown', onBackdropPointerDown);
+    card.removeEventListener('pointerdown', onCardPointerDown);
+    window.removeEventListener('keydown', onKeyDown, true);
+    try {
+      browser.removeEventListener('DOMWindowClose', onDomWindowClose);
+      browser.messageManager?.removeMessageListener?.('Extension:BrowserResized', msgListener);
+    } catch (_) {}
+  };
+}
 
 export function windowDrag(): void {}
 
@@ -1874,9 +2683,33 @@ async function flushWindowBoundsState(overrideMode?: SavedWindowMode): Promise<v
   }
 }
 
+function isTilingLinuxCompositor(): boolean {
+  try {
+    const w = window as unknown as {
+      Cc?: Record<string, { getService: (iid: unknown) => { get?: (name: string) => string } }>;
+      Ci?: { nsIEnvironment?: unknown };
+    };
+    const envSvc = w.Cc?.['@mozilla.org/process/environment;1']?.getService(w.Ci?.nsIEnvironment);
+    if (!envSvc?.get) return false;
+    if (
+      envSvc.get('HYPRLAND_INSTANCE_SIGNATURE') ||
+      envSvc.get('SWAYSOCK') ||
+      envSvc.get('NIRI_SOCKET')
+    ) {
+      return true;
+    }
+    const desktop = envSvc.get('XDG_CURRENT_DESKTOP') || '';
+    return /(Hyprland|sway|river|niri|i3|bspwm|dwm|awesome|qtile)/i.test(desktop);
+  } catch {
+    return false;
+  }
+}
+
 function initWindowBoundsPersistence(): void {
   if (windowBoundsPersistenceInstalled) return;
   windowBoundsPersistenceInstalled = true;
+
+  const isTilingWM = isTilingLinuxCompositor();
 
   let lastNormal: { x: number; y: number; width: number; height: number } = {
     x: window.screenX > -10000 ? Math.round(window.screenX || 80) : 80,
@@ -1944,10 +2777,13 @@ function initWindowBoundsPersistence(): void {
     }, 220);
   };
 
-  // Restore saved bounds & mode on startup
+  // Restore saved bounds & mode on startup (skip on tiling Linux WMs like Hyprland/Sway
+  // where the compositor owns window geometry and resizeTo/maximize fights tiling & CSD)
   void (async () => {
     try {
-      const raw = await readProfileJson('flownet-window.json', 'flownet_firefox_window');
+      const raw = isTilingWM
+        ? null
+        : await readProfileJson('flownet-window.json', 'flownet_firefox_window');
       if (raw) {
         const saved = JSON.parse(raw) as Partial<SavedWindowBounds>;
         const w =
@@ -1975,15 +2811,12 @@ function initWindowBoundsPersistence(): void {
             ? 'maximized'
             : 'normal';
 
-        try {
-          window.resizeTo(w, h);
-          window.moveTo(x, y);
-        } catch (_) {}
-
         if (savedMode === 'maximized') {
           window.requestAnimationFrame(() => {
             try {
-              geckoWin.maximize?.();
+              if (geckoWin.windowState !== (geckoWin.STATE_MAXIMIZED ?? 1)) {
+                geckoWin.maximize?.();
+              }
               emitBridgeEvent('window-state', { maximized: true });
             } catch (_) {}
           });
@@ -1995,6 +2828,10 @@ function initWindowBoundsPersistence(): void {
             } catch (_) {}
           });
         } else {
+          try {
+            window.resizeTo(w, h);
+            window.moveTo(x, y);
+          } catch (_) {}
           window.requestAnimationFrame(() => {
             try {
               if (geckoWin.windowState === (geckoWin.STATE_MAXIMIZED ?? 1)) {

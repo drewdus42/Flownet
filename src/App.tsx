@@ -10,6 +10,7 @@ import {
   KeyRound,
   Maximize2,
   Minus,
+  Pin,
   Puzzle,
   Search,
   Settings,
@@ -52,6 +53,7 @@ import {
   computeChildSpawnPosition,
   computeFitCamera,
   computeLineage,
+  computeNewFrameDimensions,
   computeRootSpawnPosition,
   computeTidyTreeLayout,
   computeZoomFitNodeCamera,
@@ -85,6 +87,7 @@ import {
   saveHistoryFile,
   savePersistedStateFile,
   saveVaultFile,
+  selectGeckoFrameTab,
   setFrameDarkMode,
   setFrameMuted,
   setGlobalPageZoom,
@@ -169,6 +172,10 @@ export const App: React.FC = () => {
   const [activeExtPopup, setActiveExtPopup] = useState<{
     cardId: string;
     extId: string;
+  } | null>(null);
+  const [frameExtMenu, setFrameExtMenu] = useState<{
+    nodeId: string;
+    anchorRect: DOMRect;
   } | null>(null);
   const [extToast, setExtToast] = useState<ExtensionInstallStatusPayload | null>(null);
   const [pendingSaveCred, setPendingSaveCred] = useState<CredentialDetectedPayload | null>(null);
@@ -595,8 +602,13 @@ export const App: React.FC = () => {
       const id = `n${Date.now()}${Math.floor(Math.random() * 1000)}`;
       const rect = viewportRef.current?.getBoundingClientRect();
 
-      const frameW = state.defaultFrameWidth ?? DEFAULT_CARD_WIDTH;
-      const frameH = state.defaultFrameHeight ?? DEFAULT_CARD_HEIGHT;
+      const { width: frameW, height: frameH } = computeNewFrameDimensions(
+        state.defaultFrameWidth ?? DEFAULT_CARD_WIDTH,
+        state.defaultFrameHeight ?? DEFAULT_CARD_HEIGHT,
+        Boolean(state.matchWindowAspectRatio),
+        rect?.width || window.innerWidth,
+        rect?.height || window.innerHeight
+      );
       const isPrivate = Boolean(
         options?.isPrivate || parentNode?.isPrivate || activeWorkspace.isPrivate
       );
@@ -661,6 +673,7 @@ export const App: React.FC = () => {
       state.customSearchUrl,
       state.defaultFrameWidth,
       state.defaultFrameHeight,
+      state.matchWindowAspectRatio,
       activeWorkspace.isPrivate,
       updateActiveWorkspace,
       animateCameraTo,
@@ -682,32 +695,40 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const enabledExtensions = useMemo(
+    () => installedExtensions.filter((ext) => ext.enabled),
+    [installedExtensions]
+  );
+
   const toolbarExtensions = useMemo(
     () =>
-      installedExtensions.filter(
+      enabledExtensions.filter(
         (ext) =>
-          ext.enabled &&
-          (ext.popupUrl || ext.optionsUrl) &&
+          (ext.popupUrl || ext.optionsUrl || ext.hasAction) &&
           pinnedExtensionIds.includes(ext.id)
       ),
-    [installedExtensions, pinnedExtensionIds]
+    [enabledExtensions, pinnedExtensionIds]
   );
 
   const handleToggleExtensionPopup = useCallback(
     (node: CanvasFrameNode, ext: BrowserExtensionInfo, anchorRect: DOMRect) => {
+      setFrameExtMenu(null);
       if (activeExtPopup && activeExtPopup.cardId === node.id && activeExtPopup.extId === ext.id) {
         closeExtensionPopup();
         setActiveExtPopup(null);
         return;
       }
-      const targetUrl = ext.popupUrl || ext.optionsUrl;
-      if (!targetUrl) return;
+      const targetUrl = ext.popupUrl || (!ext.hasAction ? ext.optionsUrl || '' : '');
+      if (!targetUrl && !ext.hasAction) return;
       const popupW = 380;
       const popupH = 480;
       const screenX = Math.round(anchorRect.right - popupW);
       const screenY = Math.round(anchorRect.bottom + 8);
+      selectGeckoFrameTab(node.id);
       setSelectedNodeId(node.id);
-      setActiveExtPopup({ cardId: node.id, extId: ext.id });
+      if (targetUrl) {
+        setActiveExtPopup({ cardId: node.id, extId: ext.id });
+      }
       openExtensionPopup({
         extId: ext.id,
         cardId: node.id,
@@ -723,31 +744,28 @@ export const App: React.FC = () => {
     [activeExtPopup]
   );
 
-  const openExtensionPage = useCallback(
-    (ext: BrowserExtensionInfo, url: string) => {
-      const targetNode =
-        activeWorkspace.nodes.find((n) => n.id === selectedNodeId) ||
-        activeWorkspace.nodes[0];
-      const rect = viewportRef.current?.getBoundingClientRect();
-      const vw = rect?.width || window.innerWidth;
-      const isPopup = url === ext.popupUrl;
-      const popupW = isPopup ? 380 : 680;
-      const popupH = isPopup ? 480 : 560;
-      const cardId = targetNode?.id || '__global__';
-      setActiveExtPopup({ cardId, extId: ext.id });
-      openExtensionPopup({
-        extId: ext.id,
-        cardId,
-        url,
-        pageUrl: targetNode?.url || '',
-        pageTitle: targetNode?.title || '',
-        screenX: Math.round((vw - popupW) / 2),
-        screenY: 64,
-        width: popupW,
-        height: popupH,
-      });
+  const handleToggleFrameExtensionsMenu = useCallback(
+    (node: CanvasFrameNode, anchorRect: DOMRect) => {
+      if (activeExtPopup) {
+        closeExtensionPopup();
+        setActiveExtPopup(null);
+      }
+      selectGeckoFrameTab(node.id);
+      setSelectedNodeId(node.id);
+      setFrameExtMenu((prev) =>
+        prev && prev.nodeId === node.id ? null : { nodeId: node.id, anchorRect }
+      );
+      void listBrowserExtensions().then(setInstalledExtensions);
     },
-    [activeWorkspace.nodes, selectedNodeId]
+    [activeExtPopup]
+  );
+
+  const openExtensionOptions = useCallback(
+    (_ext: BrowserExtensionInfo, url: string) => {
+      if (!url) return;
+      createFrameRef.current(url);
+    },
+    []
   );
 
   activeNodesRef.current = activeWorkspace.nodes;
@@ -779,9 +797,14 @@ export const App: React.FC = () => {
     isPrivate,
   }) => {
     const url = normalizeUserInputToUrl(rawUrl, state.searchEngine, state.customSearchUrl);
-    const frameW = state.defaultFrameWidth ?? DEFAULT_CARD_WIDTH;
-    const frameH = state.defaultFrameHeight ?? DEFAULT_CARD_HEIGHT;
     const rect = viewportRef.current?.getBoundingClientRect();
+    const { width: frameW, height: frameH } = computeNewFrameDimensions(
+      state.defaultFrameWidth ?? DEFAULT_CARD_WIDTH,
+      state.defaultFrameHeight ?? DEFAULT_CARD_HEIGHT,
+      Boolean(state.matchWindowAspectRatio),
+      rect?.width || window.innerWidth,
+      rect?.height || window.innerHeight
+    );
     const nodeId = `n${Date.now()}${Math.floor(Math.random() * 1000)}`;
 
     if (createNewCanvas) {
@@ -1153,6 +1176,7 @@ export const App: React.FC = () => {
   // Frame Actions
   const handleSelectNode = useCallback(
     (id: string) => {
+      selectGeckoFrameTab(id);
       setSelectedNodeId(id);
       if (!selectedNodeIdsRef.current.includes(id)) {
         setSelectedNodeIds([id]);
@@ -2221,7 +2245,9 @@ export const App: React.FC = () => {
       );
 
       if (e.key === 'Escape') {
-        if (activeExtPopup) {
+        if (frameExtMenu) {
+          setFrameExtMenu(null);
+        } else if (activeExtPopup) {
           closeExtensionPopup();
           setActiveExtPopup(null);
         } else if (carouselOpen) setCarouselOpen(false);
@@ -2315,6 +2341,7 @@ export const App: React.FC = () => {
     passwordsOpen,
     downloadsOpen,
     extensionsOpen,
+    frameExtMenu,
     workspaceMenuOpen,
     isInFocusMode,
     selectedNodeId,
@@ -2546,10 +2573,14 @@ export const App: React.FC = () => {
                       isBookmarked={isBookmarked}
                       isDarkForced={isDarkForced}
                       extensions={toolbarExtensions}
+                      enabledExtensionCount={enabledExtensions.length}
                       activeExtPopupId={
                         isWsActive && activeExtPopup && activeExtPopup.cardId === node.id
                           ? activeExtPopup.extId
                           : null
+                      }
+                      isExtMenuOpen={
+                        isWsActive && Boolean(frameExtMenu && frameExtMenu.nodeId === node.id)
                       }
                       splitSlot={
                         splitIdx !== -1
@@ -2584,6 +2615,7 @@ export const App: React.FC = () => {
                       }}
                       onAction={(id, act) => void frameAction(id, act)}
                       onToggleExtensionPopup={handleToggleExtensionPopup}
+                      onToggleExtensionsMenu={handleToggleFrameExtensionsMenu}
                       onToggleMute={handleToggleMute}
                       onToggleDark={handleToggleDark}
                       onBookmarkClick={(n) => setBookmarkPromptNode(n)}
@@ -3267,13 +3299,116 @@ export const App: React.FC = () => {
         onClose={() => setDownloadsOpen(false)}
       />
 
-      {/* WebView2 Browser Extensions Manager Modal */}
+      {/* Per-Frame Extensions Popover (anchored to the clicked frame's Puzzle button) */}
+      {(() => {
+        if (!frameExtMenu) return null;
+        const targetNode = activeWorkspace.nodes.find((n) => n.id === frameExtMenu.nodeId);
+        if (!targetNode) return null;
+        const menuW = 300;
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 800;
+        const left = Math.max(10, Math.min(Math.round(frameExtMenu.anchorRect.right - menuW), vw - menuW - 10));
+        const top = Math.max(46, Math.min(Math.round(frameExtMenu.anchorRect.bottom + 8), vh - 260));
+        const host = getDisplayHost(targetNode.url);
+        return (
+          <div
+            className="frame-ext-popover-backdrop"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setFrameExtMenu(null);
+            }}
+          >
+            <div
+              className="frame-ext-popover"
+              style={{ left, top, width: menuW }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <div className="frame-ext-popover-header">
+                <div className="frame-ext-popover-title">
+                  <Puzzle size={14} />
+                  <span>Extensions</span>
+                </div>
+                <span className="frame-ext-popover-host" title={targetNode.url}>
+                  {host}
+                </span>
+              </div>
+              <div className="frame-ext-popover-list">
+                {enabledExtensions.length === 0 ? (
+                  <div className="frame-ext-popover-empty">
+                    No extensions installed yet.
+                  </div>
+                ) : (
+                  enabledExtensions.map((ext) => {
+                    const isPinned = pinnedExtensionIds.includes(ext.id);
+                    const canInvoke = Boolean(ext.popupUrl || ext.hasAction || ext.optionsUrl);
+                    return (
+                      <div key={ext.id} className="frame-ext-popover-row">
+                        <button
+                          type="button"
+                          className="frame-ext-popover-item"
+                          disabled={!canInvoke}
+                          onClick={() =>
+                            handleToggleExtensionPopup(targetNode, ext, frameExtMenu.anchorRect)
+                          }
+                          title={
+                            canInvoke
+                              ? `Run ${ext.name} on ${host}`
+                              : `${ext.name} runs automatically on pages`
+                          }
+                        >
+                          <span className="frame-ext-popover-icon">
+                            {ext.iconDataUrl ? (
+                              <img src={ext.iconDataUrl} alt="" />
+                            ) : (
+                              <Puzzle size={14} />
+                            )}
+                          </span>
+                          <span className="frame-ext-popover-name">{ext.name}</span>
+                        </button>
+                        {canInvoke && (
+                          <button
+                            type="button"
+                            className={`frame-ext-popover-pin ${isPinned ? 'pinned' : ''}`}
+                            onClick={() => togglePinExtension(ext.id)}
+                            title={
+                              isPinned
+                                ? 'Unpin from frame toolbars'
+                                : 'Pin directly to every frame toolbar'
+                            }
+                          >
+                            <Pin size={12} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+              <div className="frame-ext-popover-footer">
+                <button
+                  type="button"
+                  className="frame-ext-popover-manage"
+                  onClick={() => {
+                    setFrameExtMenu(null);
+                    setExtensionsOpen(true);
+                  }}
+                >
+                  <Settings size={13} />
+                  <span>Manage Extensions...</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Firefox Extensions Manager Modal (Manager Only) */}
       <ExtensionsModal
         isOpen={extensionsOpen}
         pinnedExtensionIds={pinnedExtensionIds}
         onTogglePinExtension={togglePinExtension}
         onOpenStoreUrl={(url) => createFrame(url)}
-        onOpenExtensionPage={openExtensionPage}
+        onOpenExtensionOptions={openExtensionOptions}
         onExtensionsChanged={setInstalledExtensions}
         onClose={() => setExtensionsOpen(false)}
       />
@@ -3337,6 +3472,7 @@ export const App: React.FC = () => {
         forceDarkSites={state.forceDarkSites}
         defaultFrameWidth={state.defaultFrameWidth ?? DEFAULT_CARD_WIDTH}
         defaultFrameHeight={state.defaultFrameHeight ?? DEFAULT_CARD_HEIGHT}
+        matchWindowAspectRatio={Boolean(state.matchWindowAspectRatio)}
         hotkeys={state.hotkeys}
         onUpdateBackground={(patch: Partial<CanvasBackgroundSettings>) =>
           setState((prev) => ({ ...prev, background: { ...prev.background, ...patch } }))
@@ -3354,6 +3490,9 @@ export const App: React.FC = () => {
             defaultFrameWidth: Math.min(3840, Math.max(360, width)),
             defaultFrameHeight: Math.min(2160, Math.max(280, height)),
           }))
+        }
+        onToggleMatchWindowAspectRatio={(enabled) =>
+          setState((prev) => ({ ...prev, matchWindowAspectRatio: enabled }))
         }
         onToggleForceDarkSites={(enabled) => {
           setState((prev) => ({ ...prev, forceDarkSites: enabled }));

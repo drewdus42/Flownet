@@ -8,6 +8,54 @@ export const CARD_HEADER_HEIGHT = 60;
 export const MIN_ZOOM = 0.1;
 export const MAX_ZOOM = 2.5;
 
+export function computeNewFrameDimensions(
+  baseWidth: number,
+  baseHeight: number,
+  matchWindowAspectRatio: boolean,
+  windowWidth: number,
+  windowHeight: number
+): { width: number; height: number } {
+  const safeBaseW = Math.min(3840, Math.max(MIN_CARD_WIDTH, Math.round(baseWidth || DEFAULT_CARD_WIDTH)));
+  const safeBaseH = Math.min(2160, Math.max(MIN_CARD_HEIGHT, Math.round(baseHeight || DEFAULT_CARD_HEIGHT)));
+
+  if (!matchWindowAspectRatio || windowWidth <= 0 || windowHeight <= 0) {
+    return { width: safeBaseW, height: safeBaseH };
+  }
+
+  const aspect = windowWidth / windowHeight;
+  const targetArea = safeBaseW * safeBaseH;
+  let w = Math.sqrt(targetArea * aspect);
+  let h = Math.sqrt(targetArea / aspect);
+
+  // Scale down proportionally if exceeding max bounds
+  if (w > 3840) {
+    const scale = 3840 / w;
+    w *= scale;
+    h *= scale;
+  }
+  if (h > 2160) {
+    const scale = 2160 / h;
+    w *= scale;
+    h *= scale;
+  }
+  // Scale up proportionally if below min bounds
+  if (w < MIN_CARD_WIDTH) {
+    const scale = MIN_CARD_WIDTH / w;
+    w *= scale;
+    h *= scale;
+  }
+  if (h < MIN_CARD_HEIGHT) {
+    const scale = MIN_CARD_HEIGHT / h;
+    w *= scale;
+    h *= scale;
+  }
+
+  return {
+    width: Math.min(3840, Math.max(MIN_CARD_WIDTH, Math.round(w))),
+    height: Math.min(2160, Math.max(MIN_CARD_HEIGHT, Math.round(h))),
+  };
+}
+
 export function computeLineage(
   focusNodeId: string | null,
   edges: ProvenanceEdge[]

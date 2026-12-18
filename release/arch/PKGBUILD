@@ -1,9 +1,9 @@
 pkgname=flownet-browser
-pkgver=1.0.0
+pkgver=1.0.1
 pkgrel=1
 pkgdesc="Flownet Spatial Canvas Browser (Gecko Edition)"
 arch=('x86_64')
-url="https://github.com/flownet"
+url="https://github.com/drewdus42/Flownet"
 license=('MPL-2.0')
 depends=('gtk3' 'libxt' 'mime-types' 'dbus-glib' 'nss' 'ttf-font' 'polkit' 'alsa-lib')
 optdepends=('networkmanager: Location detection via available WiFi networks')
