@@ -2477,6 +2477,32 @@ export async function preloadDiskThumbnails(
  * Persists to profile/thumbnails/<id>.jpg asynchronously when `persistToDisk` is true.
  * Safe to invoke in parallel via Promise.all across Gecko's out-of-process content workers!
  */
+function isBlankSnapshotBitmap(bitmap: ImageBitmap): boolean {
+  try {
+    const sampleSize = 16;
+    const c = document.createElementNS(HTML_NS, 'canvas') as HTMLCanvasElement;
+    c.width = sampleSize;
+    c.height = sampleSize;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.drawImage(bitmap, 0, 0, sampleSize, sampleSize);
+    const data = ctx.getImageData(0, 0, sampleSize, sampleSize).data;
+    // Reject any solid/uniform unpainted frame (#12131c fallback, #1c1b21 about:blank, etc.)
+    const r0 = data[0];
+    const g0 = data[1];
+    const b0 = data[2];
+    for (let i = 4; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a > 10 && (Math.abs(data[i] - r0) > 4 || Math.abs(data[i + 1] - g0) > 4 || Math.abs(data[i + 2] - b0) > 4)) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function captureFrameBitmapOnly(
   id: string,
   persistToDisk = false
@@ -2495,7 +2521,7 @@ export async function captureFrameBitmapOnly(
     })?.currentWindowGlobal;
     if (!wg?.drawSnapshot) return false;
     const bitmap = await wg.drawSnapshot(null, 1.0, '#12131c');
-    if (!bitmap || bitmap.width <= 0 || bitmap.height <= 0) {
+    if (!bitmap || bitmap.width <= 0 || bitmap.height <= 0 || isBlankSnapshotBitmap(bitmap)) {
       bitmap?.close?.();
       return false;
     }
@@ -3064,8 +3090,19 @@ function ensureGBrowserShim(): void {
       const fid = browser.getAttribute?.('data-flownet-frame-id');
       return fid ? frameTabs.get(fid) ?? null : null;
     },
+    getBrowserForTab(tab: FlownetNativeTab | null): GeckoBrowserElement | null {
+      return tab?.linkedBrowser ?? null;
+    },
+    getCachedFindBar(): null {
+      return null;
+    },
     getIcon(tab: FlownetNativeTab | null): string {
       return tab?.image || '';
+    },
+    setIcon(tab: FlownetNativeTab | null, iconURL?: string | null): void {
+      if (tab) {
+        tab.image = typeof iconURL === 'string' ? iconURL : '';
+      }
     },
     getSuccessor(): FlownetNativeTab | null {
       return null;
@@ -3106,6 +3143,7 @@ function ensureGBrowserShim(): void {
   if (!w.gBrowserInit) {
     w.gBrowserInit = {
       isAdoptingTab: () => false,
+      getTabToAdopt: () => null,
       delayedStartupFinished: true,
     };
   }
@@ -4355,10 +4393,46 @@ export async function startNativeDownload(
   }
 }
 
+export function toggleFirefoxBrowserConsole(): void {
+  try {
+    const w = window as unknown as GeckoGlobals;
+    const loaderMod = w.ChromeUtils?.importESModule(
+      'resource://devtools/shared/loader/Loader.sys.mjs'
+    ) as
+      | {
+          require?: (id: string) => {
+            BrowserConsoleManager?: {
+              toggleBrowserConsole?: () => unknown;
+              openBrowserConsoleOrFocus?: () => unknown;
+            };
+          };
+        }
+      | undefined;
+    const requireFn = loaderMod?.require;
+    if (requireFn) {
+      const { BrowserConsoleManager } = requireFn(
+        'devtools/client/webconsole/browser-console-manager'
+      );
+      if (BrowserConsoleManager?.toggleBrowserConsole) {
+        void BrowserConsoleManager.toggleBrowserConsole();
+        return;
+      }
+      if (BrowserConsoleManager?.openBrowserConsoleOrFocus) {
+        void BrowserConsoleManager.openBrowserConsoleOrFocus();
+        return;
+      }
+    }
+  } catch (err) {
+    console.warn('[Flownet] Failed to toggle Browser Console:', err);
+  }
+}
+
 export async function downloadAndInstallWindowsUpdate(
   url: string,
-  fileName?: string | null
+  fileName?: string | null,
+  onProgress?: (info: { percent: number; currentBytes: number; totalBytes: number; status: string }) => void
 ): Promise<{ ok: boolean; reason?: string }> {
+  let pollTimer: number | null = null;
   try {
     const geckoWin = window as unknown as GeckoGlobals & {
       PathUtils?: GeckoPathUtils;
@@ -4397,7 +4471,31 @@ export async function downloadAndInstallWindowsUpdate(
       await list.add(dl);
     }
     await broadcastDownloads();
+
+    onProgress?.({ percent: 0, currentBytes: 0, totalBytes: 0, status: 'downloading' });
+    pollTimer = window.setInterval(() => {
+      const cur = Number(dl.currentBytes || 0);
+      const tot = Number(dl.totalBytes || 0);
+      const pct = tot > 0 ? Math.min(100, Math.round((cur / tot) * 100)) : Number(dl.progress || 0);
+      onProgress?.({
+        percent: pct,
+        currentBytes: cur,
+        totalBytes: tot,
+        status: 'downloading',
+      });
+    }, 180);
+
     await dl.start?.();
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    onProgress?.({
+      percent: 100,
+      currentBytes: Number(dl.totalBytes || dl.currentBytes || 0),
+      totalBytes: Number(dl.totalBytes || dl.currentBytes || 0),
+      status: 'installing',
+    });
     await broadcastDownloads();
 
     const file = geckoWin.Cc?.['@mozilla.org/file/local;1']?.createInstance(
@@ -4426,6 +4524,10 @@ export async function downloadAndInstallWindowsUpdate(
     }, 350);
     return { ok: true };
   } catch (err) {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
     return { ok: false, reason: String(err) };
   }
 }

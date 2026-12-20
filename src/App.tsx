@@ -85,6 +85,7 @@ import {
   consumeDraggedWebLink,
   downloadAndInstallWindowsUpdate,
   peekDraggedWebLink,
+  toggleFirefoxBrowserConsole,
   CredentialDetectedPayload,
   DownloadItemInfo,
   ExtensionInstallStatusPayload,
@@ -250,6 +251,12 @@ export const App: React.FC = () => {
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [updateDownloadProgress, setUpdateDownloadProgress] = useState<{
+    percent: number;
+    currentBytes: number;
+    totalBytes: number;
+    status: string;
+  } | null>(null);
   const [mountedWorkspaceIds, setMountedWorkspaceIds] = useState<string[]>([]);
 
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -480,23 +487,31 @@ export const App: React.FC = () => {
           isWindows &&
           (update.downloadFileName || update.downloadUrl).toLowerCase().endsWith('.exe');
         if (isWinInstaller) {
-          setUpdateModalOpen(false);
-          setDownloadsOpen(true);
-          setExtToast({
-            status: 'installed',
-            message: `Downloading ${update.downloadFileName || `Flownet v${update.latestVersion}`} — Flownet will update and restart automatically...`,
+          setUpdateDownloadProgress({
+            percent: 0,
+            currentBytes: 0,
+            totalBytes: update.downloadSizeBytes || 0,
+            status: 'downloading',
           });
           const res = await downloadAndInstallWindowsUpdate(
             update.downloadUrl,
-            update.downloadFileName
+            update.downloadFileName,
+            (info) => setUpdateDownloadProgress(info)
           );
           if (res.ok) {
+            setUpdateDownloadProgress({
+              percent: 100,
+              currentBytes: update.downloadSizeBytes || 0,
+              totalBytes: update.downloadSizeBytes || 0,
+              status: 'installing',
+            });
             setExtToast({
               status: 'installed',
               message: 'Launching installer and restarting Flownet...',
             });
             return;
           }
+          setUpdateDownloadProgress(null);
         }
         const started = await startNativeDownload(update.downloadUrl, update.downloadFileName);
         setUpdateModalOpen(false);
@@ -3136,6 +3151,8 @@ export const App: React.FC = () => {
       handleToggleZoomAtCursor(false);
     } else if (shortcut === 'alt-z' || shortcut === 'ctrl-shift-z') {
       handleToggleZoomAtCursor(true);
+    } else if (shortcut === 'f12') {
+      toggleFirefoxBrowserConsole();
     } else if (shortcut === 'ctrl-b') {
       setBookmarksOpen((v) => !v);
     } else if (shortcut === 'ctrl-1') {
@@ -3907,6 +3924,12 @@ export const App: React.FC = () => {
   // Global Hotkeys (remappable + Ctrl+Tab FocusCarousel)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F12') {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleFirefoxBrowserConsole();
+        return;
+      }
       if (settingsOpen) return;
       const target = e.target as HTMLElement | null;
       const isEditable = Boolean(
@@ -5846,6 +5869,7 @@ export const App: React.FC = () => {
         isOpen={updateModalOpen}
         update={updateResult?.status === 'update-available' ? updateResult : null}
         downloading={downloadingUpdate}
+        downloadProgress={updateDownloadProgress}
         onDownloadUpdate={(upd) => void handleDownloadUpdate(upd)}
         onOpenReleasePage={(url) => {
           setUpdateModalOpen(false);

@@ -14,6 +14,12 @@ interface UpdateModalProps {
   isOpen: boolean;
   update: UpdateCheckResult | null;
   downloading?: boolean;
+  downloadProgress?: {
+    percent: number;
+    currentBytes: number;
+    totalBytes: number;
+    status: string;
+  } | null;
   onDownloadUpdate: (update: UpdateCheckResult) => void;
   onOpenReleasePage: (url: string) => void;
   onSkipVersion: (version: string) => void;
@@ -134,6 +140,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   isOpen,
   update,
   downloading = false,
+  downloadProgress = null,
   onDownloadUpdate,
   onOpenReleasePage,
   onSkipVersion,
@@ -186,6 +193,35 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             <div className="update-changelog-label">What&apos;s New</div>
             <ChangelogView markdown={update.changelog} />
           </div>
+
+          {downloading && downloadProgress && (
+            <div className="update-progress-wrap">
+              <div className="update-progress-meta">
+                <span>
+                  {downloadProgress.status === 'installing'
+                    ? 'Launching installer and restarting Flownet...'
+                    : `Downloading ${update.downloadFileName || `v${update.latestVersion}`}...`}
+                </span>
+                <span>
+                  {downloadProgress.totalBytes > 0
+                    ? `${downloadProgress.percent}% · ${formatBytes(downloadProgress.currentBytes)} / ${formatBytes(downloadProgress.totalBytes)}`
+                    : downloadProgress.percent > 0
+                    ? `${downloadProgress.percent}%`
+                    : 'Connecting...'}
+                </span>
+              </div>
+              <div className="update-progress-bar">
+                <div
+                  className={`update-progress-fill ${
+                    downloadProgress.percent === 0 && downloadProgress.status === 'downloading'
+                      ? 'indeterminate'
+                      : ''
+                  }`}
+                  style={{ width: `${Math.max(4, downloadProgress.percent)}%` }}
+                />
+              </div>
+            </div>
+          )}
 
           {archCmd && (
             <div className="update-linux-cmd">
@@ -240,7 +276,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               <Download size={14} />
               <span>
                 {downloading
-                  ? 'Starting...'
+                  ? downloadProgress?.status === 'installing'
+                    ? 'Restarting...'
+                    : downloadProgress && downloadProgress.percent > 0
+                    ? `Downloading ${downloadProgress.percent}%`
+                    : 'Downloading...'
                   : update.downloadUrl
                   ? `Download Update${sizeLabel ? ` (${sizeLabel})` : ''}`
                   : 'Open Download Page'}

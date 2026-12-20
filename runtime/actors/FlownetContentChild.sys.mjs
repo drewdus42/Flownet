@@ -410,6 +410,13 @@ export class FlownetContentChild extends JSWindowActorChild {
       return;
     }
 
+    if (event.key === "F12") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "f12" });
+      return;
+    }
+
     if (event.ctrlKey && !event.altKey && !event.metaKey) {
       const k = event.key.toLowerCase();
       if (

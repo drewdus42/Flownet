@@ -131,7 +131,8 @@ html.flownet-mica-mode .app-titlebar {
 }
 .canvas-frame.canvas-composited.bg-warming .gecko-frame-browser {
   visibility: visible !important;
-  opacity: 0.001 !important;
+  opacity: 1 !important;
+  z-index: -1 !important;
   pointer-events: none !important;
 }
 .canvas-overview-layer {
@@ -3610,4 +3611,45 @@ window {
 .history-item-del:hover {
   background: rgba(239, 68, 68, 0.18);
   color: #fca5a5;
+}
+
+/* Update Download Progress Bar */
+.update-progress-wrap {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.update-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.update-progress-bar {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+.update-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--flownet-accent);
+  transition: width 160ms linear;
+}
+.update-progress-fill.indeterminate {
+  width: 38% !important;
+  animation: update-progress-slide 1.15s ease-in-out infinite;
+}
+@keyframes update-progress-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(300%); }
 }
