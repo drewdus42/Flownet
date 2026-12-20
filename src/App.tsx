@@ -83,6 +83,7 @@ import {
   closeFrameWebview,
   consumeDraggedWebImage,
   consumeDraggedWebLink,
+  downloadAndInstallWindowsUpdate,
   peekDraggedWebLink,
   CredentialDetectedPayload,
   DownloadItemInfo,
@@ -475,6 +476,28 @@ export const App: React.FC = () => {
       }
       setDownloadingUpdate(true);
       try {
+        const isWinInstaller =
+          isWindows &&
+          (update.downloadFileName || update.downloadUrl).toLowerCase().endsWith('.exe');
+        if (isWinInstaller) {
+          setUpdateModalOpen(false);
+          setDownloadsOpen(true);
+          setExtToast({
+            status: 'installed',
+            message: `Downloading ${update.downloadFileName || `Flownet v${update.latestVersion}`} — Flownet will update and restart automatically...`,
+          });
+          const res = await downloadAndInstallWindowsUpdate(
+            update.downloadUrl,
+            update.downloadFileName
+          );
+          if (res.ok) {
+            setExtToast({
+              status: 'installed',
+              message: 'Launching installer and restarting Flownet...',
+            });
+            return;
+          }
+        }
         const started = await startNativeDownload(update.downloadUrl, update.downloadFileName);
         setUpdateModalOpen(false);
         if (started) {
@@ -492,7 +515,7 @@ export const App: React.FC = () => {
         setDownloadingUpdate(false);
       }
     },
-    []
+    [isWindows]
   );
 
   // Hydrate state & vault from disk

@@ -4355,6 +4355,81 @@ export async function startNativeDownload(
   }
 }
 
+export async function downloadAndInstallWindowsUpdate(
+  url: string,
+  fileName?: string | null
+): Promise<{ ok: boolean; reason?: string }> {
+  try {
+    const geckoWin = window as unknown as GeckoGlobals & {
+      PathUtils?: GeckoPathUtils;
+      Cc?: Record<string, { createInstance: (iface: unknown) => {
+        initWithPath: (path: string) => void;
+        exists: () => boolean;
+        init: (file: unknown) => void;
+        runAsync: (args: string[], count: number) => void;
+      } }>;
+      Ci?: { nsIFile: unknown; nsIProcess: unknown; nsIAppStartup: { eAttemptQuit: number } };
+      Services?: { startup?: { quit: (mode: number) => void } };
+    };
+    const mod = geckoWin.ChromeUtils?.importESModule('resource://gre/modules/Downloads.sys.mjs');
+    const Downloads = mod?.Downloads as {
+      ALL: unknown;
+      getList: (kind: unknown) => Promise<GeckoDownloadList & { add?: (d: GeckoDownload) => Promise<void> }>;
+      getPreferredDownloadsDirectory?: () => Promise<string>;
+      createDownload?: (opts: { source: string; target: string }) => Promise<GeckoDownload>;
+    } | undefined;
+    if (!Downloads?.createDownload || !Downloads?.getPreferredDownloadsDirectory) {
+      return { ok: false, reason: 'downloads-unavailable' };
+    }
+    const downloadsDir = await Downloads.getPreferredDownloadsDirectory();
+    const rawName =
+      fileName ||
+      decodeURIComponent((url.split('/').pop() || 'Flownet-Setup.exe').split('?')[0]) ||
+      'Flownet-Setup.exe';
+    const safeName = rawName.replace(/[<>:"/\\|?*]/g, '_');
+    const targetPath = geckoWin.PathUtils?.join
+      ? geckoWin.PathUtils.join(downloadsDir, safeName)
+      : `${downloadsDir}\\${safeName}`;
+
+    const list = await Downloads.getList(Downloads.ALL);
+    const dl = await Downloads.createDownload({ source: url, target: targetPath });
+    if (list?.add) {
+      await list.add(dl);
+    }
+    await broadcastDownloads();
+    await dl.start?.();
+    await broadcastDownloads();
+
+    const file = geckoWin.Cc?.['@mozilla.org/file/local;1']?.createInstance(
+      geckoWin.Ci?.nsIFile
+    );
+    const proc = geckoWin.Cc?.['@mozilla.org/process/util;1']?.createInstance(
+      geckoWin.Ci?.nsIProcess
+    );
+    if (!file || !proc) {
+      return { ok: false, reason: 'process-unavailable' };
+    }
+    file.initWithPath(targetPath);
+    if (!file.exists()) {
+      return { ok: false, reason: 'file-missing' };
+    }
+    proc.init(file);
+    const args = ['/SILENT', '/CLOSEAPPLICATIONS', '/NORESTART'];
+    proc.runAsync(args, args.length);
+
+    window.setTimeout(() => {
+      try {
+        geckoWin.Services?.startup?.quit(geckoWin.Ci?.nsIAppStartup.eAttemptQuit ?? 0x01);
+      } catch {
+        window.close();
+      }
+    }, 350);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: String(err) };
+  }
+}
+
 // ============================================================
 // Window Bounds (Position, Size & Normal/Maximized/Minimized State) Persistence
 // ============================================================
