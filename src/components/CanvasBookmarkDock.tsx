@@ -10,6 +10,8 @@ interface CanvasBookmarkDockProps {
   draggingFavicon: boolean;
   isDropOver: boolean;
   onOpenBookmark: (bm: CanvasBookmarkItem) => void;
+  onBookmarkDragStart?: (bm: CanvasBookmarkItem) => void;
+  onBookmarkDragEnd?: () => void;
   onAddBookmarkFromInput: (rawUrl: string, title?: string) => void;
   onPinNode: (node: CanvasFrameNode) => void;
   onRemoveBookmark: (id: string) => void;
@@ -22,6 +24,8 @@ export const CanvasBookmarkDock: React.FC<CanvasBookmarkDockProps> = ({
   draggingFavicon,
   isDropOver,
   onOpenBookmark,
+  onBookmarkDragStart,
+  onBookmarkDragEnd,
   onAddBookmarkFromInput,
   onPinNode,
   onRemoveBookmark,
@@ -93,6 +97,23 @@ export const CanvasBookmarkDock: React.FC<CanvasBookmarkDockProps> = ({
               <button
                 key={bm.id}
                 className="dock-item"
+                draggable
+                onDragStart={(e) => {
+                  setHovered(null);
+                  if (e.dataTransfer) {
+                    e.dataTransfer.setData('text/uri-list', bm.url);
+                    e.dataTransfer.setData('text/plain', bm.url);
+                    e.dataTransfer.effectAllowed = 'copy';
+                    const empty = document.createElement('canvas');
+                    empty.width = 1;
+                    empty.height = 1;
+                    e.dataTransfer.setDragImage(empty, 0, 0);
+                  }
+                  onBookmarkDragStart?.(bm);
+                }}
+                onDragEnd={() => {
+                  onBookmarkDragEnd?.();
+                }}
                 onClick={() => onOpenBookmark(bm)}
                 onMouseEnter={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();

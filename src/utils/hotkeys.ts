@@ -5,20 +5,21 @@ export const DEFAULT_HOTKEYS: HotkeyMap = {
   'undo': 'Ctrl+Z',
   'redo': 'Ctrl+Y',
   'toggle-frame-zoom': 'Alt+Z',
-  'toggle-focus': 'Ctrl+F',
+  'toggle-focus': 'Shift+F',
   'focus-url': 'Ctrl+L',
   'bookmarks-vault': 'Ctrl+B',
   'fit-view': 'Ctrl+1',
   'reset-zoom': 'Ctrl+0',
   'frame-back': 'MB4',
   'frame-forward': 'MB5',
-  'music-play-pause': 'Tab+Space',
-  'music-prev': 'Tab+ArrowLeft',
-  'music-next': 'Tab+ArrowRight',
-  'music-vol-up': 'Tab+ArrowUp',
-  'music-vol-down': 'Tab+ArrowDown',
-  'music-mute': 'Tab+M',
-  'music-drawer': 'Tab+P',
+  'music-play-pause': '`+Space',
+  'music-prev': '`+ArrowLeft',
+  'music-next': '`+ArrowRight',
+  'music-vol-up': '`+ArrowUp',
+  'music-vol-down': '`+ArrowDown',
+  'music-mute': '`+M',
+  'music-drawer': '`+P',
+  'music-pill': '`+T',
   'nav-left': 'Ctrl+ArrowLeft',
   'nav-right': 'Ctrl+ArrowRight',
   'nav-up': 'Ctrl+ArrowUp',
@@ -123,6 +124,11 @@ export const HOTKEY_METADATA: HotkeyMeta[] = [
     description: 'Toggle the YouTube Music / Spotify service drawer',
   },
   {
+    action: 'music-pill',
+    label: 'Toggle Music Pill',
+    description: 'Collapse or expand the Music Widget between full and pill view',
+  },
+  {
     action: 'nav-left',
     label: 'Focus Frame Left',
     description: 'Jump to the closest frame to the left while zoomed in',
@@ -162,7 +168,7 @@ export function formatKeyboardEventToCombo(
     key: string;
     code?: string;
   },
-  tabHeld = false
+  backtickHeld = false
 ): string | null {
   const lower = (e.key || '').toLowerCase();
   if (['control', 'meta', 'alt', 'shift', 'dead', 'unidentified'].includes(lower)) {
@@ -172,7 +178,7 @@ export function formatKeyboardEventToCombo(
   if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
   if (e.altKey) parts.push('Alt');
   if (e.shiftKey) parts.push('Shift');
-  if (tabHeld && lower !== 'tab') parts.push('Tab');
+  if (backtickHeld && lower !== '`' && e.code !== 'Backquote') parts.push('`');
   const token = normalizeKeyToken(e.key, e.code);
   if (!token) return null;
   parts.push(token);
@@ -180,7 +186,7 @@ export function formatKeyboardEventToCombo(
 }
 
 export function comboHasModifier(combo: string): boolean {
-  return combo.includes('Ctrl+') || combo.includes('Alt+') || combo.includes('Tab+');
+  return combo.includes('Ctrl+') || combo.includes('Alt+') || combo.includes('`+');
 }
 
 function mouseButtonToken(button: number): string | null {
@@ -240,9 +246,9 @@ export function matchHotkeyEvent(
   },
   hotkeys: HotkeyMap,
   isEditableTarget: boolean,
-  tabHeld = false
+  backtickHeld = false
 ): RemappableAction | null {
-  const pressed = formatKeyboardEventToCombo(e, tabHeld);
+  const pressed = formatKeyboardEventToCombo(e, backtickHeld);
   if (!pressed) return null;
 
   const merged: HotkeyMap = { ...DEFAULT_HOTKEYS, ...(hotkeys || {}) };

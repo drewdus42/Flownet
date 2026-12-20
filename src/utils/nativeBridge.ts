@@ -143,6 +143,34 @@ export function consumeDraggedWebImage(): {
   return { parentId: item.parentId, imageUrl: item.imageUrl, alt: item.alt };
 }
 
+let lastDraggedWebLink: {
+  parentId: string;
+  url: string;
+  title: string;
+  ts: number;
+} | null = null;
+
+export function peekDraggedWebLink(): {
+  parentId: string;
+  url: string;
+  title: string;
+} | null {
+  const item = lastDraggedWebLink;
+  if (!item || Date.now() - item.ts > 15000) return null;
+  return { parentId: item.parentId, url: item.url, title: item.title };
+}
+
+export function consumeDraggedWebLink(): {
+  parentId: string;
+  url: string;
+  title: string;
+} | null {
+  const item = lastDraggedWebLink;
+  lastDraggedWebLink = null;
+  if (!item || Date.now() - item.ts > 15000) return null;
+  return { parentId: item.parentId, url: item.url, title: item.title };
+}
+
 function ensureActorBridgeListener(): void {
   if (actorBridgeInstalled) return;
   actorBridgeInstalled = true;
@@ -199,6 +227,22 @@ function ensureActorBridgeListener(): void {
           parentId: p.parentId,
           imageUrl: p.imageUrl,
           alt: p.alt || '',
+          ts: Date.now(),
+        };
+      }
+      return;
+    }
+    if (detail.event === 'link-drag-start') {
+      const p = (detail.payload || {}) as {
+        parentId?: string;
+        url?: string;
+        title?: string;
+      };
+      if (p.parentId && p.url) {
+        lastDraggedWebLink = {
+          parentId: p.parentId,
+          url: p.url,
+          title: p.title || '',
           ts: Date.now(),
         };
       }
@@ -2254,6 +2298,16 @@ export function focusFrameWebview(id: string): void {
       browser.focus();
     } catch (_) {}
   }
+}
+
+export function findInFrame(id: string, query: string, backwards = false): void {
+  if (!query) return;
+  const browser = browsers.get(id);
+  if (!browser) return;
+  try {
+    const actor = browser.browsingContext?.currentWindowGlobal?.getActor?.('FlownetContent');
+    actor?.sendAsyncMessage?.('Flownet:Find', { query, backwards, caseSensitive: false });
+  } catch (_) {}
 }
 
 export interface MusicPlaybackState {

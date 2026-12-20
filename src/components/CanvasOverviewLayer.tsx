@@ -6,6 +6,7 @@ import { getDisplayHost, getFallbackFavicon } from '../utils/url';
 
 export interface CanvasOverviewHandle {
   draw: (cam: Camera) => void;
+  setDragTransform: (ids: Set<string> | null, dx: number, dy: number) => void;
 }
 
 interface CanvasOverviewLayerProps {
@@ -15,11 +16,13 @@ interface CanvasOverviewLayerProps {
   compositedIds: Set<string>;
   selectedIds: Set<string>;
   inSplitIds: Set<string>;
+  hoveredNodeId?: string | null;
   ancestorEdgeIds: Set<string>;
   descendantEdgeIds: Set<string>;
   hasFocusedNode: boolean;
   drawArrows: boolean;
   accentColor: string;
+  splitOutlineColor: string;
   isWorkspacePrivate: boolean;
   snapshotVersion: number;
 }
@@ -45,11 +48,13 @@ export const CanvasOverviewLayer = React.memo(
         compositedIds,
         selectedIds,
         inSplitIds,
+        hoveredNodeId = null,
         ancestorEdgeIds,
         descendantEdgeIds,
         hasFocusedNode,
         drawArrows,
         accentColor,
+        splitOutlineColor,
         isWorkspacePrivate,
         snapshotVersion,
       },
@@ -63,6 +68,7 @@ export const CanvasOverviewLayer = React.memo(
         dpr: Math.min(2, window.devicePixelRatio || 1),
       });
       const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+      const dragRef = useRef<{ ids: Set<string>; dx: number; dy: number } | null>(null);
 
       // Pre-compute Path2D objects and arrowhead geometry ONLY when nodes/edges actually change
       const cachedEdges = useMemo<CachedEdgeDraw[]>(() => {
@@ -115,11 +121,13 @@ export const CanvasOverviewLayer = React.memo(
         camera,
         selectedIds,
         inSplitIds,
+        hoveredNodeId,
         ancestorEdgeIds,
         descendantEdgeIds,
         hasFocusedNode,
         drawArrows,
         accentColor,
+        splitOutlineColor,
         isWorkspacePrivate,
       });
       latestPropsRef.current = {
@@ -128,11 +136,13 @@ export const CanvasOverviewLayer = React.memo(
         camera,
         selectedIds,
         inSplitIds,
+        hoveredNodeId,
         ancestorEdgeIds,
         descendantEdgeIds,
         hasFocusedNode,
         drawArrows,
         accentColor,
+        splitOutlineColor,
         isWorkspacePrivate,
       };
 
@@ -233,21 +243,25 @@ export const CanvasOverviewLayer = React.memo(
         }
 
         // 2. Fast GPU-textured quads for composited frames (zero stencil clip passes!)
-        const borderW = Math.max(1.4, 1.1 * invZoom);
-        const selBorderW = Math.max(3, 2.2 * invZoom);
-        const hdrBorderW = Math.max(1, invZoom);
+        const borderW = 1.2 * invZoom;
+        const selBorderW = 2.4 * invZoom;
+        const dockHoverBorderW = 4.5 * invZoom;
         const drawTitles = safeZoom >= 0.16;
         if (drawTitles) {
           ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
           ctx.textBaseline = 'middle';
         }
 
+        const activeDrag = dragRef.current;
         for (const node of props.sortedCompositedNodes) {
+          const isDragged = Boolean(activeDrag?.ids.has(node.id));
+          const nx = isDragged && activeDrag ? node.x + activeDrag.dx : node.x;
+          const ny = isDragged && activeDrag ? node.y + activeDrag.dy : node.y;
           if (
-            node.x + node.width < viewLeft ||
-            node.x > viewRight ||
-            node.y + node.height < viewTop ||
-            node.y - 60 > viewBottom
+            nx + node.width < viewLeft ||
+            nx > viewRight ||
+            ny + node.height < viewTop ||
+            ny - 60 > viewBottom
           ) {
             continue;
           }
@@ -255,16 +269,25 @@ export const CanvasOverviewLayer = React.memo(
           const isPriv = Boolean(props.isWorkspacePrivate || node.isPrivate);
           const isSel = props.selectedIds.has(node.id);
           const isInSplit = props.inSplitIds.has(node.id);
-          const borderColor =
-            isSel || isInSplit
-              ? props.accentColor
-              : isPriv
-              ? 'rgba(192, 132, 252, 0.55)'
-              : 'rgba(255, 255, 255, 0.16)';
+          const isDockHover = props.hoveredNodeId === node.id;
+          const borderColor = isDockHover
+            ? props.accentColor
+            : isInSplit
+            ? props.splitOutlineColor
+            : isSel
+            ? props.accentColor
+            : isPriv
+            ? 'rgba(192, 132, 252, 0.55)'
+            : 'rgba(255, 255, 255, 0.16)';
+          const strokeW = isDockHover
+            ? dockHoverBorderW
+            : isInSplit || isSel
+            ? selBorderW
+            : borderW;
 
           if (node.kind === 'image') {
             ctx.fillStyle = 'rgba(12, 13, 20, 0.82)';
-            ctx.fillRect(node.x, node.y, node.width, node.height);
+            ctx.fillRect(nx, ny, node.width, node.height);
 
             let img = imageCacheRef.current.get(node.url);
             if (!img) {
@@ -282,169 +305,25 @@ export const CanvasOverviewLayer = React.memo(
               const boxAspect = node.width / node.height;
               let drawW = node.width;
               let drawH = node.height;
-              let drawX = node.x;
-              let drawY = node.y;
+              let drawX = nx;
+              let drawY = ny;
               if (imgAspect > boxAspect) {
                 drawH = node.width / imgAspect;
-                drawY = node.y + (node.height - drawH) / 2;
+                drawY = ny + (node.height - drawH) / 2;
               } else {
                 drawW = node.height * imgAspect;
-                drawX = node.x + (node.width - drawW) / 2;
+                drawX = nx + (node.width - drawW) / 2;
               }
               ctx.drawImage(img, drawX, drawY, drawW, drawH);
             }
 
             ctx.strokeStyle = borderColor;
-            ctx.lineWidth = isSel ? selBorderW : borderW;
-            ctx.strokeRect(node.x, node.y, node.width, node.height);
+            ctx.lineWidth = strokeW;
+            ctx.strokeRect(nx, ny, node.width, node.height);
             continue;
           }
 
-          // Full-featured floating header matching DOM .frame-header
-          const hdrY = node.y - 60;
-          const hdrH = 54;
-          ctx.fillStyle = isPriv ? 'rgba(24, 16, 38, 0.94)' : 'rgba(16, 17, 25, 0.95)';
-          ctx.fillRect(node.x, hdrY, node.width, hdrH);
-          ctx.strokeStyle = isInSplit
-            ? props.accentColor
-            : isPriv
-            ? 'rgba(192, 132, 252, 0.35)'
-            : 'rgba(255, 255, 255, 0.14)';
-          ctx.lineWidth = isInSplit ? selBorderW * 0.75 : hdrBorderW;
-          ctx.strokeRect(node.x, hdrY, node.width, hdrH);
-
-          if (hdrH * safeZoom >= 6) {
-            const midY = hdrY + hdrH / 2;
-
-            // Left nav buttons (←, →, ↻)
-            const navBtnXs = [node.x + 14, node.x + 42, node.x + 70];
-            ctx.save();
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-            ctx.lineWidth = Math.max(1.3, 1.15 * invZoom);
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-            for (let i = 0; i < navBtnXs.length; i++) {
-              const bx = navBtnXs[i];
-              const by = midY - 11;
-              if (bx + 22 > node.x + node.width - 140) break;
-              ctx.fillRect(bx, by, 22, 22);
-              const cx = bx + 11;
-              ctx.beginPath();
-              if (i === 0) {
-                ctx.moveTo(cx + 4, midY);
-                ctx.lineTo(cx - 4, midY);
-                ctx.moveTo(cx - 1, midY - 3.5);
-                ctx.lineTo(cx - 4.5, midY);
-                ctx.lineTo(cx - 1, midY + 3.5);
-              } else if (i === 1) {
-                ctx.moveTo(cx - 4, midY);
-                ctx.lineTo(cx + 4, midY);
-                ctx.moveTo(cx + 1, midY - 3.5);
-                ctx.lineTo(cx + 4.5, midY);
-                ctx.lineTo(cx + 1, midY + 3.5);
-              } else {
-                ctx.arc(cx, midY, 4.5, -Math.PI * 0.2, Math.PI * 1.45);
-              }
-              ctx.stroke();
-            }
-            ctx.restore();
-
-            // URL bar pill with favicon + title/host
-            const urlX = node.x + 100;
-            const urlRight = Math.max(urlX + 40, node.x + node.width - 170);
-            const urlW = Math.min(node.width - 148, urlRight - urlX);
-            const urlH = 34;
-            const urlY = hdrY + 10;
-            if (urlW > 32) {
-              ctx.fillStyle = 'rgba(255, 255, 255, 0.055)';
-              ctx.fillRect(urlX, urlY, urlW, urlH);
-              ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
-              ctx.lineWidth = hdrBorderW;
-              ctx.strokeRect(urlX, urlY, urlW, urlH);
-
-              const favSize = 18;
-              const favX = urlX + 10;
-              const favY = urlY + (urlH - favSize) / 2;
-              const favUrl = node.favicon || getFallbackFavicon(node.url);
-              let favDrawn = false;
-              if (favUrl) {
-                let favImg = imageCacheRef.current.get(favUrl);
-                if (!favImg) {
-                  favImg = new Image();
-                  favImg.decoding = 'async';
-                  favImg.onload = () => {
-                    drawWithCamera(latestPropsRef.current.camera);
-                  };
-                  favImg.src = favUrl;
-                  imageCacheRef.current.set(favUrl, favImg);
-                }
-                if (favImg.complete && favImg.naturalWidth > 0) {
-                  try {
-                    ctx.drawImage(favImg, favX, favY, favSize, favSize);
-                    favDrawn = true;
-                  } catch (_) {
-                    favDrawn = false;
-                  }
-                }
-              }
-              if (!favDrawn) {
-                ctx.save();
-                ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-                ctx.lineWidth = Math.max(1.2, 1.1 * invZoom);
-                ctx.beginPath();
-                ctx.arc(favX + favSize / 2, favY + favSize / 2, 7, 0, Math.PI * 2);
-                ctx.stroke();
-                ctx.restore();
-              }
-
-              if (drawTitles && urlW > 90) {
-                const label = node.title || getDisplayHost(node.url);
-                if (label) {
-                  ctx.save();
-                  ctx.beginPath();
-                  ctx.rect(urlX + 34, urlY + 2, urlW - 42, urlH - 4);
-                  ctx.clip();
-                  ctx.fillStyle = 'rgba(241, 243, 249, 0.82)';
-                  ctx.fillText(label, urlX + 36, midY);
-                  ctx.restore();
-                }
-              }
-            }
-
-            // Right drag-grip pill + subtle action dots + close × icon
-            const closeCx = node.x + node.width - 24;
-            const actionStart = closeCx - 28;
-            const gripRight = actionStart - 46;
-            const gripW = Math.min(72, Math.max(28, node.width * 0.08));
-            const gripX = gripRight - gripW;
-            if (gripX > urlX + urlW + 8) {
-              ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
-              ctx.fillRect(gripX, midY - 3, gripW, 6);
-            }
-
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
-            for (const dx of [actionStart - 22, actionStart]) {
-              if (dx > urlX + 36) {
-                ctx.beginPath();
-                ctx.arc(dx, midY, 2.5, 0, Math.PI * 2);
-                ctx.fill();
-              }
-            }
-
-            const closeR = 6;
-            ctx.save();
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
-            ctx.lineWidth = Math.max(1.8, 1.5 * invZoom);
-            ctx.lineCap = 'round';
-            ctx.beginPath();
-            ctx.moveTo(closeCx - closeR, midY - closeR);
-            ctx.lineTo(closeCx + closeR, midY + closeR);
-            ctx.moveTo(closeCx + closeR, midY - closeR);
-            ctx.lineTo(closeCx - closeR, midY + closeR);
-            ctx.stroke();
-            ctx.restore();
-          }
+          // Real DOM .frame-header stays visible at all zoom levels (no minimal canvas substitute)
 
           // Main card body + GPU-resident ImageBitmap (direct blit, zero clip mask!)
           const bmp = getFrameBitmap(node.id);
@@ -458,15 +337,15 @@ export const CanvasOverviewLayer = React.memo(
             } else {
               sh = bmp.width / dstAspect;
             }
-            ctx.drawImage(bmp, 0, 0, sw, sh, node.x, node.y, node.width, node.height);
+            ctx.drawImage(bmp, 0, 0, sw, sh, nx, ny, node.width, node.height);
           } else {
             ctx.fillStyle = '#0d0e15';
-            ctx.fillRect(node.x, node.y, node.width, node.height);
+            ctx.fillRect(nx, ny, node.width, node.height);
           }
 
           ctx.strokeStyle = borderColor;
-          ctx.lineWidth = isSel || isInSplit ? selBorderW : borderW;
-          ctx.strokeRect(node.x, node.y, node.width, node.height);
+          ctx.lineWidth = strokeW;
+          ctx.strokeRect(nx, ny, node.width, node.height);
         }
 
         ctx.restore();
@@ -474,6 +353,10 @@ export const CanvasOverviewLayer = React.memo(
 
       useImperativeHandle(ref, () => ({
         draw: drawWithCamera,
+        setDragTransform: (ids: Set<string> | null, dx: number, dy: number) => {
+          dragRef.current = ids ? { ids, dx, dy } : null;
+          drawWithCamera(latestPropsRef.current.camera);
+        },
       }));
 
       useEffect(() => {
@@ -486,11 +369,13 @@ export const CanvasOverviewLayer = React.memo(
         camera,
         selectedIds,
         inSplitIds,
+        hoveredNodeId,
         ancestorEdgeIds,
         descendantEdgeIds,
         hasFocusedNode,
         drawArrows,
         accentColor,
+        splitOutlineColor,
         isWorkspacePrivate,
         snapshotVersion,
       ]);

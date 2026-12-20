@@ -8,13 +8,15 @@ import {
   Maximize2,
   Menu,
   Minimize2,
+  Puzzle,
   RotateCw,
+  Search,
   Star,
   Unlink2,
   X,
   Zap,
 } from 'lucide-react';
-import { CanvasFrameNode } from '../types';
+import { BrowserExtensionInfo, CanvasFrameNode } from '../types';
 import { MIN_CARD_HEIGHT, MIN_CARD_WIDTH } from '../utils/geometry';
 import {
   GeckoBrowserElement,
@@ -32,6 +34,7 @@ interface CanvasFrameProps {
   preview?: string;
   zoom: number;
   isSelected: boolean;
+  isDockHovered?: boolean;
   isZoomFocused?: boolean;
   isInSavedSplit?: boolean;
   isInLineage: boolean;
@@ -51,10 +54,17 @@ interface CanvasFrameProps {
   snapshot?: string;
   isHidden?: boolean;
   pageZoomHud?: { pct: number; fading: boolean } | null;
+  isFindOpen?: boolean;
+  findQuery?: string;
+  onFindChange?: (id: string, query: string) => void;
+  onFindStep?: (id: string, query: string, backwards: boolean) => void;
+  onFindClose?: () => void;
   onResetPageZoom?: (id: string) => void;
   onToggleKeepAlive?: (id: string) => void;
   onHoverChange?: (id: string, hovered: boolean) => void;
   onSelect: (id: string) => void;
+  onSelectSingle?: (id: string) => void;
+  isInMultiSelect?: boolean;
   onMove: (id: string, x: number, y: number, ignoreSnap?: boolean) => void;
   onDragStart?: (id: string) => void;
   onDragPointerMove?: (id: string, clientX: number, clientY: number) => void;
@@ -65,10 +75,19 @@ interface CanvasFrameProps {
   onNavigate: (id: string, rawInput: string) => void;
   onAction: (id: string, action: 'back' | 'forward' | 'reload') => void;
   onToggleFrameMenu: (node: CanvasFrameNode, anchorRect: DOMRect) => void;
+  pinnedExtensions?: BrowserExtensionInfo[];
+  onToggleExtensionPopup?: (
+    node: CanvasFrameNode,
+    ext: BrowserExtensionInfo,
+    anchorRect: DOMRect
+  ) => void;
   onBookmarkClick: (node: CanvasFrameNode) => void;
   onBranch: (node: CanvasFrameNode) => void;
   onToggleFullscreen: (id: string) => void;
+  isSplitDragging?: boolean;
   onRemoveFromSplit?: (id: string) => void;
+  onSplitDragChange?: (id: string | null, clientX: number) => void;
+  onSplitReorder?: (id: string, clientX: number) => void;
   onZoomFitToggle: (node: CanvasFrameNode) => void;
   onClose: (id: string) => void;
 }
@@ -80,6 +99,7 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   preview,
   zoom,
   isSelected,
+  isDockHovered = false,
   isZoomFocused = false,
   isInSavedSplit = false,
   isInLineage,
@@ -99,10 +119,17 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   snapshot,
   isHidden = false,
   pageZoomHud = null,
+  isFindOpen = false,
+  findQuery = '',
+  onFindChange,
+  onFindStep,
+  onFindClose,
   onResetPageZoom,
   onToggleKeepAlive,
   onHoverChange,
   onSelect,
+  onSelectSingle,
+  isInMultiSelect = false,
   onMove,
   onDragStart,
   onDragPointerMove,
@@ -113,10 +140,15 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   onNavigate,
   onAction,
   onToggleFrameMenu,
+  pinnedExtensions,
+  onToggleExtensionPopup,
   onBookmarkClick,
   onBranch,
   onToggleFullscreen,
+  isSplitDragging = false,
   onRemoveFromSplit,
+  onSplitDragChange,
+  onSplitReorder,
   onZoomFitToggle,
   onClose,
 }) => {
@@ -128,6 +160,16 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   const veilTimerRef = useRef<number | null>(null);
   const veilCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (isFindOpen) {
+      window.setTimeout(() => {
+        findInputRef.current?.focus();
+        findInputRef.current?.select();
+      }, 20);
+    }
+  }, [isFindOpen]);
 
   const favicon = node.favicon || getFallbackFavicon(node.url);
   const host = getDisplayHost(node.url);
@@ -155,7 +197,6 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
     browser.setAttribute('remote', 'true');
     browser.setAttribute('maychangeremoteness', 'true');
     browser.setAttribute('allowfullscreen', 'true');
-    browser.setAttribute('transparent', 'true');
     if (isPrivate) {
       browser.setAttribute('usercontextid', String(PRIVATE_USER_CONTEXT_ID));
       browser.setAttribute('data-flownet-private', 'true');
@@ -225,13 +266,53 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   }, [node.url, editingUrl]);
 
   const handleHeaderPointerDown = (e: React.PointerEvent) => {
-    if (e.button !== 0 || isFullscreen) return;
+    if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest('button, input, .frame-favicon-draggable')) return;
 
-    e.stopPropagation();
-    onSelect(node.id);
-    onDragStart?.(node.id);
+    if (isFullscreen) {
+      if (!isInSplitView || !onSplitReorder) return;
+      e.stopPropagation();
+      onSelect(node.id);
+      const captureEl = e.currentTarget as HTMLElement | null;
+      const pointerId = e.pointerId;
+      try {
+        captureEl?.setPointerCapture(pointerId);
+      } catch {
+        // Ignore if capture is unsupported
+      }
+      const startX = e.clientX;
+      let started = false;
+      const onMove = (ev: PointerEvent) => {
+        if (!started && Math.abs(ev.clientX - startX) > 6) {
+          started = true;
+          document.body.style.cursor = 'grabbing';
+        }
+        if (started) {
+          onSplitDragChange?.(node.id, ev.clientX);
+        }
+      };
+      const onUp = (ev: PointerEvent) => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        try {
+          captureEl?.releasePointerCapture(pointerId);
+        } catch {
+          // Ignore
+        }
+        document.body.style.cursor = '';
+        onSplitDragChange?.(null, ev.clientX);
+        if (started && Math.abs(ev.clientX - startX) > 20) {
+          onSplitReorder(node.id, ev.clientX);
+        }
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+      return;
+    }
 
+    e.stopPropagation();
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = node.x;
@@ -240,6 +321,12 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
     let latestClientX = startX;
     let latestClientY = startY;
     let latestAltKey = e.altKey;
+    let dragStarted = !isInMultiSelect;
+
+    if (dragStarted) {
+      onSelect(node.id);
+      onDragStart?.(node.id);
+    }
 
     const flushMove = () => {
       rafId = null;
@@ -253,13 +340,19 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
       latestClientX = ev.clientX;
       latestClientY = ev.clientY;
       latestAltKey = ev.altKey;
+      if (!dragStarted) {
+        if (Math.hypot(latestClientX - startX, latestClientY - startY) < 6) return;
+        dragStarted = true;
+        onSelect(node.id);
+        onDragStart?.(node.id);
+      }
       if (rafId === null) {
         rafId = window.requestAnimationFrame(flushMove);
       }
     };
 
     const onKeyToggle = (ev: KeyboardEvent) => {
-      if (ev.key === 'Alt') {
+      if (ev.key === 'Alt' && dragStarted) {
         latestAltKey = ev.altKey;
         if (rafId === null) {
           rafId = window.requestAnimationFrame(flushMove);
@@ -271,16 +364,22 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
         rafId = null;
-        latestClientX = ev.clientX;
-        latestClientY = ev.clientY;
-        latestAltKey = ev.altKey;
-        flushMove();
+        if (dragStarted) {
+          latestClientX = ev.clientX;
+          latestClientY = ev.clientY;
+          latestAltKey = ev.altKey;
+          flushMove();
+        }
       }
       window.removeEventListener('pointermove', onMoveEv);
       window.removeEventListener('pointerup', onUpEv);
       window.removeEventListener('keydown', onKeyToggle, true);
       window.removeEventListener('keyup', onKeyToggle, true);
-      onDragEnd?.(node.id, ev.clientX, ev.clientY);
+      if (dragStarted) {
+        onDragEnd?.(node.id, ev.clientX, ev.clientY);
+      } else {
+        onSelectSingle?.(node.id);
+      }
     };
 
     window.addEventListener('pointermove', onMoveEv);
@@ -445,9 +544,11 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
       } ${
         isDomFullscreen ? 'dom-fullscreen' : ''
       } ${isSelected ? 'selected' : ''} ${
-        !isFullscreen && isInSavedSplit ? 'in-saved-split' : ''
+        isDockHovered ? 'dock-hovered' : ''
       } ${
-        isFullscreen ? 'fullscreen' : ''
+        !isFullscreen && isInSavedSplit ? 'in-saved-split' : ''
+      } ${isFullscreen ? 'fullscreen' : ''} ${
+        isSplitDragging ? 'split-reordering' : ''
       } ${isHidden ? 'frame-hidden' : ''} ${
         isPaused && (hasBitmap || snapshot) ? 'paused-frame' : ''
       } ${canvasComposited ? 'canvas-composited' : ''} ${
@@ -460,7 +561,11 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
         if (e.button === 1) return;
         e.stopPropagation();
         if (e.button === 0 && (e.buttons & 2) === 0) {
-          onSelect(node.id);
+          if (isInMultiSelect && !isFullscreen) {
+            handleHeaderPointerDown(e);
+          } else {
+            onSelect(node.id);
+          }
         }
       }}
       onMouseEnter={() => onHoverChange?.(node.id, true)}
@@ -550,6 +655,13 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
           >
             <RotateCw size={15} />
           </button>
+          <button
+            className={`frame-btn ${isBookmarked ? 'star-active' : ''}`}
+            onClick={() => onBookmarkClick(node)}
+            title={isBookmarked ? 'Edit Bookmark' : 'Bookmark Frame'}
+          >
+            <Star size={16} fill={isBookmarked ? 'currentColor' : 'none'} />
+          </button>
           {isPrivate && (
             <span
               className="private-frame-badge"
@@ -624,25 +736,44 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
           )}
         </form>
 
-        {!isInSplitView && (
-          <div className="frame-drag-spacer" title="Drag to move frame" />
+        <div
+          className="frame-drag-spacer"
+          title={isInSplitView ? 'Drag to rearrange split order' : 'Drag to move frame'}
+        />
+
+        {pinnedExtensions && pinnedExtensions.length > 0 && (
+          <div className="frame-pinned-exts">
+            {pinnedExtensions.map((ext) => (
+              <button
+                key={ext.id}
+                type="button"
+                className="frame-btn frame-pinned-ext-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleExtensionPopup?.(node, ext, e.currentTarget.getBoundingClientRect());
+                }}
+                title={ext.name}
+              >
+                {ext.iconDataUrl ? (
+                  <img src={ext.iconDataUrl} alt="" />
+                ) : (
+                  <Puzzle size={14} />
+                )}
+              </button>
+            ))}
+          </div>
         )}
 
         <div className="frame-right-btns">
-          <button
-            className={`frame-btn ${isBookmarked ? 'star-active' : ''}`}
-            onClick={() => onBookmarkClick(node)}
-            title={isBookmarked ? 'Edit Bookmark' : 'Bookmark Frame'}
-          >
-            <Star size={16} fill={isBookmarked ? 'currentColor' : 'none'} />
-          </button>
-          <button
-            className="frame-btn"
-            onClick={() => onBranch(node)}
-            title="Branch new linked frame"
-          >
-            <GitBranchPlus size={16} />
-          </button>
+          {!isFullscreen && (
+            <button
+              className="frame-btn"
+              onClick={() => onBranch(node)}
+              title="Branch new linked frame"
+            >
+              <GitBranchPlus size={16} />
+            </button>
+          )}
           {isInSplitView && (
             <button
               className="frame-btn danger"
@@ -685,12 +816,7 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
       )}
 
       {/* Live Gecko <browser> surface */}
-      <div
-        className={`frame-surface ${
-          !canvasComposited && !preview && veilVisible ? 'veil-active' : ''
-        }`}
-        ref={surfaceRef}
-      >
+      <div className="frame-surface" ref={surfaceRef}>
         {!canvasComposited && preview && (
           <img
             src={preview}
@@ -726,6 +852,59 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
             {pageZoomHud.pct}%
           </button>
         )}
+        {isFindOpen && (
+          <div
+            className="frame-find-bar"
+            onPointerDown={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <Search size={14} className="frame-find-icon" />
+            <input
+              ref={findInputRef}
+              type="text"
+              className="frame-find-input"
+              placeholder="Find in frame..."
+              value={findQuery}
+              onChange={(e) => onFindChange?.(node.id, e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (findQuery) onFindStep?.(node.id, findQuery, e.shiftKey);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onFindClose?.();
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="frame-find-btn"
+              title="Previous match (Shift+Enter)"
+              onClick={() => onFindStep?.(node.id, findQuery, true)}
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              className="frame-find-btn"
+              title="Next match (Enter)"
+              onClick={() => onFindStep?.(node.id, findQuery, false)}
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              className="frame-find-btn"
+              title="Close (Esc)"
+              onClick={() => onFindClose?.()}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
       </div>
         </>
       )}
@@ -746,6 +925,7 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   prev.snapshot === next.snapshot &&
   prev.zoom === next.zoom &&
   prev.isSelected === next.isSelected &&
+  prev.isDockHovered === next.isDockHovered &&
   prev.isZoomFocused === next.isZoomFocused &&
   prev.isInSavedSplit === next.isInSavedSplit &&
   prev.isInLineage === next.isInLineage &&
@@ -764,5 +944,10 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   prev.splitSlot?.index === next.splitSlot?.index &&
   prev.splitSlot?.count === next.splitSlot?.count &&
   prev.pageZoomHud?.pct === next.pageZoomHud?.pct &&
-  prev.pageZoomHud?.fading === next.pageZoomHud?.fading
+  prev.pageZoomHud?.fading === next.pageZoomHud?.fading &&
+  prev.isFindOpen === next.isFindOpen &&
+  prev.findQuery === next.findQuery &&
+  prev.isSplitDragging === next.isSplitDragging &&
+  prev.pinnedExtensions === next.pinnedExtensions &&
+  prev.isInMultiSelect === next.isInMultiSelect
 );

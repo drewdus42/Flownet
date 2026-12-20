@@ -10,7 +10,7 @@ export class FlownetContentChild extends JSWindowActorChild {
   #isFrozen = false;
   #timeoutsSuspended = false;
   #pausedVideos = new WeakSet();
-  #tabHeld = false;
+  #backtickHeld = false;
   #musicTargetVolume = null;
   #musicTargetMuted = null;
   #musicVolLockInstalled = false;
@@ -56,12 +56,12 @@ export class FlownetContentChild extends JSWindowActorChild {
         this.#onKeyDown(event);
         break;
       case "keyup":
-        if (event.key === "Tab") {
-          this.#tabHeld = false;
+        if (event.key === "`" || event.code === "Backquote") {
+          this.#backtickHeld = false;
         }
         break;
       case "blur":
-        this.#tabHeld = false;
+        this.#backtickHeld = false;
         break;
       case "submit":
         this.#onSubmit(event);
@@ -93,6 +93,47 @@ export class FlownetContentChild extends JSWindowActorChild {
     }
   }
 
+  // Deterministic forward Tab navigation confined to this webpage (never leaves into Flownet UI)
+  #tabForwardInPage() {
+    try {
+      const doc = this.document;
+      const win = this.contentWindow;
+      if (!doc || !win) return;
+      const sel =
+        'a[href],area[href],button,input:not([type="hidden"]),select,textarea,summary,iframe,[contenteditable=""],[contenteditable="true"],[tabindex]';
+      const all = Array.from(doc.querySelectorAll(sel)).filter((el) => {
+        try {
+          if (el.disabled || el.tabIndex < 0) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 && r.height <= 0) return false;
+          const cs = win.getComputedStyle(el);
+          return cs.visibility !== "hidden" && cs.display !== "none";
+        } catch (_) {
+          return false;
+        }
+      });
+      if (all.length === 0) return;
+      const positive = all
+        .filter((el) => el.tabIndex > 0)
+        .sort((a, b) => a.tabIndex - b.tabIndex);
+      const zero = all.filter((el) => el.tabIndex === 0);
+      const order = [...positive, ...zero];
+      const cur = doc.activeElement;
+      let idx = cur && cur !== doc.body && cur !== doc.documentElement ? order.indexOf(cur) : -1;
+      if (idx === -1 && cur && cur !== doc.body) {
+        idx = order.findIndex((el) => el.contains(cur));
+      }
+      const next = order[(idx + 1) % order.length];
+      if (next) {
+        try {
+          next.focus({ focusVisible: true });
+        } catch (_) {
+          next.focus();
+        }
+      }
+    } catch (_) {}
+  }
+
   receiveMessage(message) {
     if (message.name === "Flownet:Ping") {
       const u = this.contentWindow?.location?.href || "";
@@ -108,6 +149,21 @@ export class FlownetContentChild extends JSWindowActorChild {
       return this.#getMusicState();
     } else if (message.name === "Flownet:MusicControl") {
       this.#handleMusicControl(message.data || {});
+    } else if (message.name === "Flownet:Find") {
+      const q = String(message.data?.query || "");
+      if (q && this.contentWindow?.find) {
+        try {
+          this.contentWindow.find(
+            q,
+            Boolean(message.data?.caseSensitive),
+            Boolean(message.data?.backwards),
+            true,
+            false,
+            true,
+            false
+          );
+        } catch (_) {}
+      }
     }
   }
 
@@ -394,31 +450,58 @@ export class FlownetContentChild extends JSWindowActorChild {
       }
     }
 
-    if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !isEditable) {
-      this.#tabHeld = true;
+    if (
+      event.shiftKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !isEditable &&
+      event.key.toLowerCase() === "f"
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "shift-f" });
+      return;
+    }
+
+    if (
+      (event.key === "`" || event.code === "Backquote") &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      !isEditable
+    ) {
+      this.#backtickHeld = true;
       event.preventDefault();
       event.stopPropagation();
       return;
     }
 
-    if (this.#tabHeld && !event.ctrlKey && !event.altKey && !event.metaKey && !isEditable) {
+    if (this.#backtickHeld && !event.ctrlKey && !event.altKey && !event.metaKey && !isEditable) {
       const k = event.key.toLowerCase();
       if (event.code === "Space" || event.key === " " || event.key === "Spacebar") {
         event.preventDefault();
         event.stopPropagation();
-        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "tab-space" });
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "backtick-space" });
         return;
       }
       if (k === "m") {
         event.preventDefault();
         event.stopPropagation();
-        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "tab-m" });
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "backtick-m" });
         return;
       }
       if (k === "p") {
         event.preventDefault();
         event.stopPropagation();
-        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "tab-p" });
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "backtick-p" });
+        return;
+      }
+      if (k === "t") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "backtick-t" });
         return;
       }
       if (
@@ -429,7 +512,7 @@ export class FlownetContentChild extends JSWindowActorChild {
       ) {
         event.preventDefault();
         event.stopPropagation();
-        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: `tab-${k}` });
+        this.sendAsyncMessage("Flownet:Shortcut", { shortcut: `backtick-${k}` });
         return;
       }
     }
@@ -509,6 +592,15 @@ export class FlownetContentChild extends JSWindowActorChild {
           imageUrl: src,
           alt: (img?.alt || img?.title || "").trim(),
         });
+        return;
+      }
+      // Hyperlink dragged out of a webpage onto the canvas
+      const href = this.#findLinkHref(event);
+      if (href && /^https?:/i.test(href)) {
+        const el = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+        const anchor = el?.closest?.("a[href]");
+        const label = (anchor?.textContent || anchor?.title || "").trim().slice(0, 80);
+        this.sendAsyncMessage("Flownet:LinkDragStart", { url: href, title: label });
       }
     } catch (_) {}
   }

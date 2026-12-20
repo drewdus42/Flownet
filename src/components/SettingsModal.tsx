@@ -138,7 +138,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!recordingAction) return;
-    let tabHeld = false;
+    let backtickHeld = false;
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
@@ -146,19 +146,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setRecordingAction(null);
         return;
       }
-      if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
-        tabHeld = true;
+      if ((e.key === '`' || e.code === 'Backquote') && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        backtickHeld = true;
         return;
       }
-      const combo = formatKeyboardEventToCombo(e, tabHeld);
+      const combo = formatKeyboardEventToCombo(e, backtickHeld);
       if (combo) {
         onUpdateHotkey(recordingAction, combo);
         setRecordingAction(null);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Tab') {
-        tabHeld = false;
+      if (e.key === '`' || e.code === 'Backquote') {
+        backtickHeld = false;
       }
     };
     const onMouseDown = (e: MouseEvent) => {

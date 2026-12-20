@@ -85,6 +85,14 @@ export class FlownetContentParent extends JSWindowActorParent {
             alt: message.data?.alt || "",
           };
           break;
+        case "Flownet:LinkDragStart":
+          eventName = "link-drag-start";
+          payload = {
+            parentId: id,
+            url: message.data?.url || "",
+            title: message.data?.title || "",
+          };
+          break;
         case "Flownet:CredentialDetected":
           if (isPrivateFrame) return null;
           eventName = "credential-detected";

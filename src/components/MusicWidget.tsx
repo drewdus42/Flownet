@@ -138,6 +138,7 @@ export interface MusicWidgetHandle {
   adjustVolume: (delta: number) => void;
   toggleMute: () => void;
   toggleDrawer: () => void;
+  togglePill: () => void;
 }
 
 interface MusicWidgetProps {
@@ -634,6 +635,9 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
         if (!serviceRef.current) return;
         handleToggleDrawer();
       },
+      togglePill: () => {
+        setMinimized((m) => !m);
+      },
     }),
     [handlePlayPause, handlePrev, handleNext, handleAdjustVolume, handleToggleMute, handleToggleDrawer]
   );
@@ -818,19 +822,38 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
       )}
 
       {minimized ? (
-        <button
-          type="button"
+        <div
           className={`music-widget-minimized ${isPlaying ? 'playing' : ''}`}
-          onClick={() => setMinimized(false)}
-          title="Expand Music Widget"
+          role="group"
+          aria-label="Music Widget"
         >
-          <span className="music-min-icon">
-            <Music2 size={15} />
-          </span>
-          <span className="music-min-label">
-            {playback?.title ? playback.title : 'Music'}
-          </span>
-        </button>
+          {service && (
+            <button
+              type="button"
+              className="music-min-play-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                handlePlayPause();
+              }}
+              title={isPlaying ? 'Pause' : 'Play'}
+            >
+              {isPlaying ? <Pause size={13} /> : <Play size={13} />}
+            </button>
+          )}
+          <button
+            type="button"
+            className="music-min-expand"
+            onClick={() => setMinimized(false)}
+            title="Expand Music Widget"
+          >
+            <span className="music-min-icon">
+              <Music2 size={15} />
+            </span>
+            <span className="music-min-label">
+              {playback?.title ? playback.title : 'Music'}
+            </span>
+          </button>
+        </div>
       ) : !service ? (
         <div className="music-widget music-setup-card">
           <div className="music-top-row">
