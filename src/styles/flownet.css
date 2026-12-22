@@ -165,6 +165,14 @@ html.flownet-mica-mode .app-titlebar {
 .frame-header:active { cursor: grabbing; }
 
 .canvas-frame.fullscreen .frame-header { top: -58px; cursor: default; }
+.canvas-frame.fullscreen.selected {
+  outline: none;
+  box-shadow: none;
+}
+.canvas-frame.fullscreen.selected .frame-header {
+  border-color: var(--flownet-accent);
+  box-shadow: 0 0 0 1px var(--flownet-accent), 0 10px 26px rgba(0, 0, 0, 0.48);
+}
 .frame-header.extension-header { top: -46px; height: 38px; padding: 0 6px 0 10px; justify-content: space-between; }
 .ext-frame-title-group { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
 .frame-nav-btns, .frame-right-btns { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
@@ -950,6 +958,51 @@ html.flownet-mica-mode .app-titlebar {
   box-shadow: 0 0 12px var(--flownet-accent), 0 0 24px var(--flownet-accent-soft);
   pointer-events: none;
   z-index: 96;
+}
+.split-resize-divider {
+  position: fixed;
+  top: 46px;
+  bottom: 12px;
+  width: 14px;
+  transform: translateX(-50%);
+  cursor: col-resize;
+  z-index: 62;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  user-select: none;
+  touch-action: none;
+}
+.split-resize-divider::before {
+  content: '';
+  width: 2px;
+  height: 100%;
+  border-radius: 999px;
+  background: transparent;
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+.split-resize-divider:hover::before,
+.split-resize-divider.active::before {
+  background: var(--flownet-accent);
+  box-shadow: 0 0 10px var(--flownet-accent), 0 0 20px var(--flownet-accent-soft);
+}
+.split-resize-divider::after {
+  content: '';
+  position: absolute;
+  width: 4px;
+  height: 44px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  transition: background 120ms ease, height 120ms ease, opacity 120ms ease;
+}
+.split-resize-divider:hover::after,
+.split-resize-divider.active::after {
+  background: #ffffff;
+  height: 56px;
+}
+.flownet-root.is-split-resizing .gecko-frame-browser {
+  pointer-events: none !important;
 }
 .link-drag-ghost {
   position: fixed;

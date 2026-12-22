@@ -42,7 +42,7 @@ interface CanvasFrameProps {
   isAudible: boolean;
   isBookmarked: boolean;
   isMenuOpen?: boolean;
-  splitSlot?: { index: number; count: number } | null;
+  splitSlot?: { index: number; count: number; leftFrac?: number; widthFrac?: number } | null;
   isDomFullscreen?: boolean;
   isPrivate?: boolean;
   isActive?: boolean;
@@ -516,8 +516,11 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   } else if (splitSlot) {
     const gap = 8;
     const count = splitSlot.count;
-    const widthExpr = `calc((100vw - ${24 + gap * (count - 1)}px) / ${count})`;
-    const leftExpr = `calc(12px + ${splitSlot.index} * ((100vw - ${24 + gap * (count - 1)}px) / ${count} + ${gap}px))`;
+    const padAndGaps = 24 + gap * (count - 1);
+    const widthFrac = splitSlot.widthFrac ?? 1 / count;
+    const leftFrac = splitSlot.leftFrac ?? splitSlot.index / count;
+    const widthExpr = `calc(${widthFrac} * (100vw - ${padAndGaps}px))`;
+    const leftExpr = `calc(12px + ${leftFrac} * (100vw - ${padAndGaps}px) + ${splitSlot.index * gap}px)`;
     frameStyle = {
       position: 'fixed',
       left: leftExpr,
@@ -943,6 +946,8 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   prev.isHidden === next.isHidden &&
   prev.splitSlot?.index === next.splitSlot?.index &&
   prev.splitSlot?.count === next.splitSlot?.count &&
+  prev.splitSlot?.leftFrac === next.splitSlot?.leftFrac &&
+  prev.splitSlot?.widthFrac === next.splitSlot?.widthFrac &&
   prev.pageZoomHud?.pct === next.pageZoomHud?.pct &&
   prev.pageZoomHud?.fading === next.pageZoomHud?.fading &&
   prev.isFindOpen === next.isFindOpen &&

@@ -155,6 +155,8 @@ export const App: React.FC = () => {
   } | null>(null);
   const [zoomedNodeId, setZoomedNodeId] = useState<string | null>(null);
   const [focusedNodeIds, setFocusedNodeIds] = useState<string[]>([]);
+  const [splitWeights, setSplitWeights] = useState<number[]>([]);
+  const [resizingSplitIdx, setResizingSplitIdx] = useState<number | null>(null);
   const [dockHoveredNodeId, setDockHoveredNodeId] = useState<string | null>(null);
   const [splitDrag, setSplitDrag] = useState<{ dragId: string; targetSlot: number } | null>(null);
   const draggingBookmarkRef = useRef<CanvasBookmarkItem | null>(null);
@@ -427,6 +429,15 @@ export const App: React.FC = () => {
     } catch (_) {}
   }, [activeWorkspace.id]);
   const isInFocusMode = focusedNodeIds.length > 0;
+  const effectiveSplitWeights = useMemo(() => {
+    const count = focusedNodeIds.length;
+    if (count === 0) return [];
+    if (splitWeights.length === count) {
+      const sum = splitWeights.reduce((a, b) => a + b, 0);
+      if (sum > 0) return splitWeights.map((w) => w / sum);
+    }
+    return Array.from({ length: count }, () => 1 / count);
+  }, [focusedNodeIds.length, splitWeights]);
   const overlayBlocking =
     workspaceMenuOpen ||
     paletteOpen ||
@@ -4273,7 +4284,9 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className={`flownet-root ${isWindows ? '' : 'no-titlebar'}`}
+      className={`flownet-root ${isWindows ? '' : 'no-titlebar'} ${
+        resizingSplitIdx !== null ? 'is-split-resizing' : ''
+      }`}
       style={
         {
           '--flownet-accent': theme.accent,
@@ -4588,7 +4601,16 @@ export const App: React.FC = () => {
                       }
                       splitSlot={
                         splitIdx !== -1
-                          ? { index: splitIdx, count: focusedNodeIds.length }
+                          ? {
+                              index: splitIdx,
+                              count: focusedNodeIds.length,
+                              leftFrac: effectiveSplitWeights
+                                .slice(0, splitIdx)
+                                .reduce((a, b) => a + b, 0),
+                              widthFrac:
+                                effectiveSplitWeights[splitIdx] ??
+                                1 / Math.max(1, focusedNodeIds.length),
+                            }
                           : null
                       }
                       isDomFullscreen={isNodeDomFs}
@@ -4702,6 +4724,13 @@ export const App: React.FC = () => {
                           const next = [...prev];
                           next.splice(fromIdx, 1);
                           next.splice(targetIdx, 0, dragId);
+                          setSplitWeights((wPrev) => {
+                            if (wPrev.length !== prev.length) return wPrev;
+                            const nextW = [...wPrev];
+                            const [movedW] = nextW.splice(fromIdx, 1);
+                            nextW.splice(targetIdx, 0, movedW);
+                            return nextW;
+                          });
                           updateActiveWorkspace((ws) => {
                             if (
                               !ws.savedSplitNodeIds ||
@@ -4725,6 +4754,96 @@ export const App: React.FC = () => {
           })}
             </>
           );
+        })()}
+
+        {isInFocusMode && !domFullscreenNodeId && focusedNodeIds.length >= 2 && (() => {
+          const gap = 8;
+          const count = focusedNodeIds.length;
+          const padAndGaps = 24 + gap * (count - 1);
+          const dividers: React.ReactNode[] = [];
+          let cumFrac = 0;
+          for (let i = 0; i < count - 1; i++) {
+            cumFrac += effectiveSplitWeights[i] ?? 1 / count;
+            const dividerFrac = cumFrac;
+            const leftExpr = `calc(12px + ${dividerFrac} * (100vw - ${padAndGaps}px) + ${i * gap + gap / 2}px)`;
+            dividers.push(
+              <div
+                key={`split-divider-${i}`}
+                className={`split-resize-divider ${resizingSplitIdx === i ? 'active' : ''}`}
+                style={{ left: leftExpr }}
+                title="Drag to resize split panes (double-click to reset)"
+                onPointerDown={(e) => {
+                  if (e.button !== 0) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const el = e.currentTarget as HTMLElement;
+                  const pid = e.pointerId;
+                  try {
+                    el.setPointerCapture(pid);
+                  } catch {
+                    // Ignore
+                  }
+                  const startX = e.clientX;
+                  const startWeights = [...effectiveSplitWeights];
+                  const usableW = Math.max(200, window.innerWidth - padAndGaps);
+                  const pairSum = startWeights[i] + startWeights[i + 1];
+                  const minFrac = Math.min(pairSum * 0.4, 180 / usableW);
+                  let rafId: number | null = null;
+                  let latestX = startX;
+                  setResizingSplitIdx(i);
+                  document.body.style.cursor = 'col-resize';
+
+                  const flush = () => {
+                    rafId = null;
+                    const dxFrac = (latestX - startX) / usableW;
+                    const nextLeft = Math.max(
+                      minFrac,
+                      Math.min(pairSum - minFrac, startWeights[i] + dxFrac)
+                    );
+                    const nextRight = pairSum - nextLeft;
+                    const next = [...startWeights];
+                    next[i] = nextLeft;
+                    next[i + 1] = nextRight;
+                    setSplitWeights(next);
+                  };
+
+                  const onMove = (ev: PointerEvent) => {
+                    latestX = ev.clientX;
+                    if (rafId === null) {
+                      rafId = window.requestAnimationFrame(flush);
+                    }
+                  };
+
+                  const onUp = () => {
+                    if (rafId !== null) {
+                      window.cancelAnimationFrame(rafId);
+                      rafId = null;
+                      flush();
+                    }
+                    window.removeEventListener('pointermove', onMove);
+                    window.removeEventListener('pointerup', onUp);
+                    window.removeEventListener('pointercancel', onUp);
+                    try {
+                      el.releasePointerCapture(pid);
+                    } catch {
+                      // Ignore
+                    }
+                    document.body.style.cursor = '';
+                    setResizingSplitIdx(null);
+                  };
+
+                  window.addEventListener('pointermove', onMove);
+                  window.addEventListener('pointerup', onUp);
+                  window.addEventListener('pointercancel', onUp);
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setSplitWeights(Array.from({ length: count }, () => 1 / count));
+                }}
+              />
+            );
+          }
+          return dividers;
         })()}
 
         {splitDrag && focusedNodeIds.length >= 2 && (() => {
