@@ -5472,11 +5472,7 @@ export async function downloadAndInstallWindowsUpdate(
     proc.runAsync(args, args.length);
 
     window.setTimeout(() => {
-      try {
-        geckoWin.Services?.startup?.quit(geckoWin.Ci?.nsIAppStartup.eAttemptQuit ?? 0x01);
-      } catch {
-        window.close();
-      }
+      requestAppQuit();
     }, 150);
     return { ok: true };
   } catch (err) {
