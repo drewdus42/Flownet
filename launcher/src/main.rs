@@ -47,6 +47,43 @@ const QS_ALLINPUT: u32 = 0x04FF;
 const PM_REMOVE: u32 = 0x0001;
 const WAIT_OBJECT_0: u32 = 0;
 
+// Windows Job Object constants to ensure full child process-tree cleanup on exit
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: i32 = 9;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+#[repr(C)]
+struct IO_COUNTERS {
+    read_operation_count: u64,
+    write_operation_count: u64,
+    other_operation_count: u64,
+    read_transfer_count: u64,
+    write_transfer_count: u64,
+    other_transfer_count: u64,
+}
+
+#[repr(C)]
+struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+    per_process_user_time_limit: i64,
+    per_job_user_time_limit: i64,
+    limit_flags: u32,
+    minimum_working_set_size: usize,
+    maximum_working_set_size: usize,
+    active_process_limit: u32,
+    affinity: usize,
+    priority_class: u32,
+    scheduling_class: u32,
+}
+
+#[repr(C)]
+struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+    basic_limit_information: JOBOBJECT_BASIC_LIMIT_INFORMATION,
+    io_info: IO_COUNTERS,
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory_used: usize,
+    peak_job_memory_used: usize,
+}
+
 #[repr(C)]
 struct GUID {
     data1: u32,
@@ -282,6 +319,64 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+    fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> isize;
+    fn SetInformationJobObject(
+        h_job: isize,
+        job_object_information_class: i32,
+        lp_job_object_information: *const c_void,
+        cb_job_object_information_length: u32,
+    ) -> i32;
+    fn AssignProcessToJobObject(h_job: isize, h_process: isize) -> i32;
+    fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+    fn QueryFullProcessImageNameW(
+        h_process: isize,
+        dw_flags: u32,
+        lp_exe_name: *mut u16,
+        lpdw_size: *mut u32,
+    ) -> i32;
+    fn CloseHandle(h_object: isize) -> i32;
+}
+
+struct KillOnCloseJob(isize);
+
+impl KillOnCloseJob {
+    fn new() -> Option<Self> {
+        unsafe {
+            let job = CreateJobObjectW(ptr::null_mut(), ptr::null());
+            if job == 0 {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                &info as *const _ as *const c_void,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok == 0 {
+                let _ = CloseHandle(job);
+                return None;
+            }
+            Some(Self(job))
+        }
+    }
+
+    fn assign(&self, child: &Child) {
+        unsafe {
+            let _ = AssignProcessToJobObject(self.0, child.as_raw_handle() as isize);
+        }
+    }
+}
+
+impl Drop for KillOnCloseJob {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
 }
 
 #[link(name = "hid")]
@@ -327,7 +422,26 @@ extern "system" {
 
 struct FindCtx {
     target_pid: u32,
+    runtime_exe_lower: String,
     found_hwnd: isize,
+}
+
+fn process_image_path(pid: u32) -> Option<String> {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h == 0 {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len: u32 = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+        let _ = CloseHandle(h);
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
+    }
 }
 
 extern "system" fn enum_proc(hwnd: isize, lparam: isize) -> i32 {
@@ -335,9 +449,20 @@ extern "system" fn enum_proc(hwnd: isize, lparam: isize) -> i32 {
         let ctx = &mut *(lparam as *mut FindCtx);
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == ctx.target_pid && IsWindowVisible(hwnd) != 0 {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        if pid == ctx.target_pid {
             ctx.found_hwnd = hwnd;
             return 0;
+        }
+        if !ctx.runtime_exe_lower.is_empty() {
+            if let Some(img) = process_image_path(pid) {
+                if img == ctx.runtime_exe_lower {
+                    ctx.found_hwnd = hwnd;
+                    return 0;
+                }
+            }
         }
         1
     }
@@ -391,7 +516,9 @@ fn apply_window_app_id(hwnd: isize, exe_path: &Path) {
     }
 }
 
-fn apply_taskbar_identity(pid: u32, exe_path: &Path, ico_path: &Path) {
+fn apply_taskbar_identity(child: &mut Child, exe_path: &Path, runtime_exe: &Path, ico_path: &Path) {
+    let pid = child.id();
+    let runtime_exe_lower = runtime_exe.to_string_lossy().to_lowercase();
     let (big_icon, small_icon) = if ico_path.is_file() {
         let wide = to_wide(ico_path.as_os_str());
         unsafe {
@@ -416,10 +543,16 @@ fn apply_taskbar_identity(pid: u32, exe_path: &Path, ico_path: &Path) {
         }
     };
 
+    let child_exited = |c: &mut Child| matches!(c.try_wait(), Ok(Some(_)));
+
     let deadline = Instant::now() + Duration::from_secs(12);
     while Instant::now() < deadline {
+        if child_exited(child) {
+            return;
+        }
         let mut ctx = FindCtx {
             target_pid: pid,
+            runtime_exe_lower: runtime_exe_lower.clone(),
             found_hwnd: 0,
         };
         unsafe {
@@ -429,8 +562,14 @@ fn apply_taskbar_identity(pid: u32, exe_path: &Path, ico_path: &Path) {
             apply_once(ctx.found_hwnd);
             // Re-apply after Gecko finishes initial window chrome paint & taskbar init
             thread::sleep(Duration::from_millis(600));
+            if child_exited(child) {
+                return;
+            }
             apply_once(ctx.found_hwnd);
             thread::sleep(Duration::from_millis(1200));
+            if child_exited(child) {
+                return;
+            }
             apply_once(ctx.found_hwnd);
             return;
         }
@@ -841,10 +980,15 @@ fn main() {
     let Some(exe_dir) = exe_path.parent().map(PathBuf::from) else {
         return;
     };
-    let firefox_exe = exe_dir.join("runtime").join("firefox.exe");
-    if !firefox_exe.is_file() {
+    let rebranded_exe = exe_dir.join("runtime").join("flownet-browser.exe");
+    let legacy_exe = exe_dir.join("runtime").join("firefox.exe");
+    let firefox_exe = if rebranded_exe.is_file() {
+        rebranded_exe
+    } else if legacy_exe.is_file() {
+        legacy_exe
+    } else {
         return;
-    }
+    };
 
     let com_hr = unsafe { CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED) };
     unsafe {
@@ -867,9 +1011,11 @@ fn main() {
         }
     }
 
-    if let Ok(child) = Command::new(&firefox_exe)
+    if let Ok(mut child) = Command::new(&firefox_exe)
         .current_dir(&exe_dir)
+        .env("MOZ_CRASHREPORTER_DISABLE", "1")
         .args([
+            "-wait-for-browser",
             "-no-remote",
             "-profile",
             &profile_dir.to_string_lossy(),
@@ -878,9 +1024,17 @@ fn main() {
         ])
         .spawn()
     {
+        let job = KillOnCloseJob::new();
+        if let Some(ref j) = job {
+            j.assign(&child);
+        }
         let ico_path = exe_dir.join("app.ico");
-        apply_taskbar_identity(child.id(), &exe_path, &ico_path);
+        apply_taskbar_identity(&mut child, &exe_path, &firefox_exe, &ico_path);
         run_touchpad_watcher(child);
+        // Brief grace period for child processes to finish flushing, then drop `job`
+        // so Windows immediately reaps any orphaned process from this Flownet tree.
+        thread::sleep(Duration::from_millis(300));
+        drop(job);
     }
 
     if com_hr >= 0 {

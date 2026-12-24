@@ -3673,6 +3673,10 @@ function ensureGBrowserShim(): void {
     getCachedFindBar(): null {
       return null;
     },
+    tabContainer: {
+      addEventListener(): void {},
+      removeEventListener(): void {},
+    },
     getIcon(tab: FlownetNativeTab | null): string {
       return tab?.image || '';
     },
@@ -4015,6 +4019,166 @@ function buildExtensionInfoFromAddon(a: {
   };
 }
 
+function showFlownetAddonConfirmModal(opts: {
+  title: string;
+  message: string;
+  iconUrl?: string;
+  permissions?: string[];
+  confirmLabel?: string;
+}): Promise<boolean> {
+  return new Promise((resolve) => {
+    const existing = document.getElementById('flownet-addon-confirm-modal');
+    if (existing) existing.remove();
+
+    const backdrop = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+    backdrop.id = 'flownet-addon-confirm-modal';
+    backdrop.style.cssText = `
+      position: fixed;
+      inset: 0;
+      z-index: 1000001;
+      background: rgba(6, 7, 12, 0.62);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    `;
+
+    const card = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+    card.style.cssText = `
+      width: min(410px, calc(100vw - 32px));
+      border-radius: 16px;
+      background: #13141e;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+      color: #f3f4f6;
+      overflow: hidden;
+    `;
+
+    const header = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+    header.style.cssText = `
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 14px 18px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    `;
+
+    const brandImg = document.createElementNS(HTML_NS, 'img') as HTMLImageElement;
+    brandImg.src = opts.iconUrl || 'chrome://flownet/content/logo.png';
+    brandImg.alt = 'Flownet';
+    brandImg.style.cssText = 'width: 24px; height: 24px; border-radius: 6px; object-fit: contain; flex-shrink: 0;';
+
+    const titleEl = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+    titleEl.textContent = opts.title;
+    titleEl.style.cssText = 'font-size: 14.5px; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;';
+    header.append(brandImg, titleEl);
+
+    const body = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+    body.style.cssText = 'padding: 16px 18px; display: flex; flex-direction: column; gap: 10px;';
+
+    const msgEl = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+    msgEl.textContent = opts.message;
+    msgEl.style.cssText = 'font-size: 13.5px; line-height: 1.45; color: #e5e7eb;';
+    body.appendChild(msgEl);
+
+    const perms = (opts.permissions || []).filter(Boolean).slice(0, 8);
+    if (perms.length > 0) {
+      const permWrap = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+      permWrap.style.cssText = `
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 12px;
+        color: #cbd5e1;
+      `;
+      const permHdr = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+      permHdr.textContent = 'Permissions requested:';
+      permHdr.style.cssText = 'font-weight: 600; color: #94a3b8; margin-bottom: 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;';
+      permWrap.appendChild(permHdr);
+      for (const p of perms) {
+        const line = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+        line.textContent = `• ${p}`;
+        line.style.cssText = 'padding: 1.5px 0;';
+        permWrap.appendChild(line);
+      }
+      body.appendChild(permWrap);
+    }
+
+    const footer = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+    footer.style.cssText = `
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      padding: 12px 18px 16px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+    `;
+
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('keydown', onKey, true);
+      backdrop.remove();
+      resolve(ok);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        finish(false);
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        finish(true);
+      }
+    };
+
+    const cancelBtn = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.style.cssText = `
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.05);
+      color: #e5e7eb;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    `;
+    cancelBtn.addEventListener('click', () => finish(false));
+
+    const confirmBtn = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+    confirmBtn.type = 'button';
+    confirmBtn.textContent = opts.confirmLabel || 'Add';
+    confirmBtn.style.cssText = `
+      height: 34px;
+      padding: 0 16px;
+      border-radius: 9px;
+      border: none;
+      background: #6366f1;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    `;
+    confirmBtn.addEventListener('click', () => finish(true));
+
+    footer.append(cancelBtn, confirmBtn);
+    card.append(header, body, footer);
+    backdrop.appendChild(card);
+    backdrop.addEventListener('pointerdown', (e) => {
+      if (e.target === backdrop) finish(false);
+    });
+    window.addEventListener('keydown', onKey, true);
+    (document.body || document.documentElement).appendChild(backdrop);
+    confirmBtn.focus();
+  });
+}
+
 function ensureAddonObservers(): void {
   if (addonObserversInstalled) return;
   addonObserversInstalled = true;
@@ -4082,40 +4246,66 @@ function ensureAddonObservers(): void {
               topic === 'webextension-optional-permission-prompt' ||
               topic === 'webextension-update-permission-prompt'
             ) {
-              const addon = info.addon as { name?: string } | undefined;
-              const name = addon?.name || 'this Firefox extension';
+              const addon = info.addon as { name?: string; iconURL?: string } | undefined;
+              const name = addon?.name || 'this extension';
               const resolveFn = info.resolve as (() => void) | undefined;
               const rejectFn = info.reject as (() => void) | undefined;
-              const promptText =
-                topic === 'webextension-update-permission-prompt'
-                  ? `Allow updated permissions for "${name}"?`
-                  : topic === 'webextension-optional-permission-prompt'
-                  ? `Allow additional permissions for "${name}"?`
-                  : `Install "${name}" in Flownet?`;
-              if (window.confirm(promptText)) {
-                emitBridgeEvent('extension-install-status', {
-                  status: 'downloading',
-                  message: `Installing ${name}...`,
-                });
-                resolveFn?.();
-              } else {
-                rejectFn?.();
-              }
+              const infoPerms = info.info as { permissions?: { permissions?: string[]; origins?: string[] } } | undefined;
+              const perms = [
+                ...(infoPerms?.permissions?.permissions || []),
+                ...(infoPerms?.permissions?.origins || []),
+              ];
+              const isUpdate = topic === 'webextension-update-permission-prompt';
+              const isOptional = topic === 'webextension-optional-permission-prompt';
+              const titleText = isUpdate
+                ? 'Update Extension Permissions'
+                : isOptional
+                ? 'Extension Permission Request'
+                : 'Add Extension to Flownet';
+              const promptText = isUpdate
+                ? `Allow updated permissions for "${name}"?`
+                : isOptional
+                ? `Allow additional permissions for "${name}"?`
+                : `Install "${name}" in Flownet?`;
+              void showFlownetAddonConfirmModal({
+                title: titleText,
+                message: promptText,
+                iconUrl: addon?.iconURL,
+                permissions: perms,
+                confirmLabel: isUpdate || isOptional ? 'Allow' : 'Install',
+              }).then((ok) => {
+                if (ok) {
+                  emitBridgeEvent('extension-install-status', {
+                    status: 'downloading',
+                    message: `Installing ${name}...`,
+                  });
+                  resolveFn?.();
+                } else {
+                  rejectFn?.();
+                }
+              });
             } else if (topic === 'addon-install-confirmation') {
-              const addon = info.addon as { name?: string } | undefined;
+              const addon = info.addon as { name?: string; iconURL?: string } | undefined;
               const confirmFn = info.confirm as (() => void) | undefined;
               const cancelFn = info.cancel as (() => void) | undefined;
-              const name = addon?.name || 'this Firefox extension';
-              if (window.confirm(`Install "${name}" in Flownet?`)) {
-                emitBridgeEvent('extension-install-status', {
-                  status: 'downloading',
-                  message: `Installing ${name}...`,
-                });
-                if (typeof confirmFn === 'function') confirmFn();
-                else triggerInstalls(info);
-              } else {
-                cancelFn?.();
-              }
+              const name = addon?.name || 'this extension';
+              void showFlownetAddonConfirmModal({
+                title: 'Add Extension to Flownet',
+                message: `Install "${name}" in Flownet?`,
+                iconUrl: addon?.iconURL,
+                confirmLabel: 'Install',
+              }).then((ok) => {
+                if (ok) {
+                  emitBridgeEvent('extension-install-status', {
+                    status: 'downloading',
+                    message: `Installing ${name}...`,
+                  });
+                  if (typeof confirmFn === 'function') confirmFn();
+                  else triggerInstalls(info);
+                } else {
+                  cancelFn?.();
+                }
+              });
             } else if (topic === 'addon-install-blocked') {
               triggerInstalls(info);
             } else if (topic === 'addon-install-complete') {
@@ -4372,12 +4562,37 @@ function notifyWebExtensionsBrowserReady(): void {
     const w = window as unknown as {
       Services?: {
         obs?: {
+          addObserver?: (obs: unknown, topic: string) => void;
+          removeObserver?: (obs: unknown, topic: string) => void;
           notifyObservers?: (subject: unknown, topic: string, data?: string) => void;
         };
       };
     };
     const obs = w.Services?.obs;
     if (!obs?.notifyObservers) return;
+    // Register matching shutdown completion notice so CrashMonitor does not wait
+    // ~5–7s on profile-before-change for Firefox's SessionStore (which Flownet replaces).
+    if (obs.addObserver) {
+      const shutdownObserver = {
+        observe(_subject: unknown, topic: string) {
+          if (topic === 'profile-change-teardown' || topic === 'profile-before-change') {
+            try {
+              obs.notifyObservers?.(null, 'sessionstore-final-state-write-complete');
+            } catch (_) {}
+            try {
+              obs.removeObserver?.(shutdownObserver, 'profile-change-teardown');
+            } catch (_) {}
+            try {
+              obs.removeObserver?.(shutdownObserver, 'profile-before-change');
+            } catch (_) {}
+          }
+        },
+      };
+      try {
+        obs.addObserver(shutdownObserver, 'profile-change-teardown');
+        obs.addObserver(shutdownObserver, 'profile-before-change');
+      } catch (_) {}
+    }
     // Resolve ExtensionParent.browserPaintedPromise & ExtensionParent.browserStartupPromise
     // so installed extensions' background scripts / MV3 event pages actually start on APP_STARTUP!
     window.setTimeout(() => {
@@ -4641,10 +4856,67 @@ export function windowToggleMaximize(): void {
   } catch (_) {}
 }
 
+let appQuitRequested = false;
+
+export function requestAppQuit(): void {
+  if (appQuitRequested) return;
+  appQuitRequested = true;
+  try {
+    const w = window as unknown as {
+      Services?: {
+        wm?: {
+          getEnumerator?: (type: string | null) => {
+            hasMoreElements: () => boolean;
+            getNext: () => Window & { close?: () => void };
+          };
+        };
+        startup?: {
+          quit: (mode: number) => void;
+        };
+      };
+      Ci?: {
+        nsIAppStartup?: {
+          eAttemptQuit?: number;
+        };
+      };
+    };
+    const enm = w.Services?.wm?.getEnumerator?.(null);
+    if (enm) {
+      while (enm.hasMoreElements()) {
+        const win = enm.getNext();
+        if (win && win !== window) {
+          try {
+            win.close?.();
+          } catch (_) {}
+        }
+      }
+    }
+    if (w.Services?.startup?.quit) {
+      try {
+        (w.Services as unknown as { obs?: { notifyObservers?: (s: unknown, t: string) => void } })
+          .obs?.notifyObservers?.(null, 'sessionstore-final-state-write-complete');
+      } catch (_) {}
+      w.Services.startup.quit(w.Ci?.nsIAppStartup?.eAttemptQuit ?? 0x01);
+      return;
+    }
+  } catch (_) {}
+  try {
+    window.close();
+  } catch (_) {}
+}
+
 export function windowClose(): void {
   clearPrivateBrowsingData();
+  let closed = false;
+  const finish = () => {
+    if (closed) return;
+    closed = true;
+    requestAppQuit();
+  };
+  const fallback = window.setTimeout(finish, 180);
   void flushWindowBoundsState().finally(() => {
-    window.close();
+    window.clearTimeout(fallback);
+    finish();
   });
 }
 
@@ -5205,7 +5477,7 @@ export async function downloadAndInstallWindowsUpdate(
       } catch {
         window.close();
       }
-    }, 350);
+    }, 150);
     return { ok: true };
   } catch (err) {
     if (pollTimer !== null) {
@@ -5414,6 +5686,15 @@ function initWindowBoundsPersistence(): void {
   });
   window.addEventListener('beforeunload', () => {
     void persistNow();
+    try {
+      const obs = (window as unknown as {
+        Services?: { obs?: { notifyObservers?: (s: unknown, t: string) => void } };
+      }).Services?.obs;
+      obs?.notifyObservers?.(null, 'sessionstore-final-state-write-complete');
+    } catch (_) {}
+  });
+  window.addEventListener('unload', () => {
+    requestAppQuit();
   });
 
   let lastSeenX = window.screenX;

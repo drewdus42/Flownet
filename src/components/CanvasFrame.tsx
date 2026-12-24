@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Columns2,
   EyeOff,
   GitBranchPlus,
   Globe,
@@ -37,6 +38,7 @@ interface CanvasFrameProps {
   isDockHovered?: boolean;
   isZoomFocused?: boolean;
   isInSavedSplit?: boolean;
+  splitGroupNumber?: number | null;
   isInLineage: boolean;
   hasSelection: boolean;
   isAudible: boolean;
@@ -102,6 +104,7 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   isDockHovered = false,
   isZoomFocused = false,
   isInSavedSplit = false,
+  splitGroupNumber = null,
   isInLineage,
   hasSelection,
   isAudible,
@@ -551,6 +554,8 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
       } ${
         !isFullscreen && isInSavedSplit ? 'in-saved-split' : ''
       } ${isFullscreen ? 'fullscreen' : ''} ${
+        isInSplitView ? 'in-split-view' : ''
+      } ${
         isSplitDragging ? 'split-reordering' : ''
       } ${isHidden ? 'frame-hidden' : ''} ${
         isPaused && (hasBitmap || snapshot) ? 'paused-frame' : ''
@@ -672,6 +677,15 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
             >
               <EyeOff size={13} />
               <span>Private</span>
+            </span>
+          )}
+          {!isFullscreen && splitGroupNumber != null && (
+            <span
+              className="split-group-badge"
+              title={`Split View Group ${splitGroupNumber}`}
+            >
+              <Columns2 size={11} />
+              <span>{splitGroupNumber}</span>
             </span>
           )}
           {node.keepAlive && (
@@ -932,6 +946,7 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   prev.isDockHovered === next.isDockHovered &&
   prev.isZoomFocused === next.isZoomFocused &&
   prev.isInSavedSplit === next.isInSavedSplit &&
+  prev.splitGroupNumber === next.splitGroupNumber &&
   prev.isInLineage === next.isInLineage &&
   prev.hasSelection === next.hasSelection &&
   prev.isAudible === next.isAudible &&

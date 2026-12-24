@@ -59,6 +59,13 @@ import {
 } from './types';
 import { FORCE_DARK_SITE_CSS } from './utils/darkModeCss';
 import {
+  findSplitGroupForNode,
+  getSplitGroupNumberMap,
+  getWorkspaceSplitGroups,
+  removeNodesFromSplitGroups,
+  upsertSplitGroup,
+} from './utils/splitGroups';
+import {
   clampZoom,
   computeChildSpawnPosition,
   computeChildSpawnWithTreeShift,
@@ -178,8 +185,10 @@ export const App: React.FC = () => {
   const hoveredNodeIdRef = useRef<string | null>(null);
   const selectedNodeIdRef = useRef<string | null>(null);
   const zoomedNodeIdRef = useRef<string | null>(null);
+  const focusedNodeIdsRef = useRef<string[]>([]);
   selectedNodeIdRef.current = selectedNodeId;
   zoomedNodeIdRef.current = zoomedNodeId;
+  focusedNodeIdsRef.current = focusedNodeIds;
   const lastFourFingerAtRef = useRef<number>(0);
   const [carouselOpen, setCarouselOpen] = useState(false);
   const [canvasSwitcherOpen, setCanvasSwitcherOpen] = useState(false);
@@ -1622,10 +1631,8 @@ export const App: React.FC = () => {
     if (frameId && activeWs) {
       const targetNode = activeWs.nodes.find((n) => n.id === frameId);
       keepAlive = Boolean(targetNode?.keepAlive);
-      const validSavedSplit = (activeWs.savedSplitNodeIds || []).filter((sid) =>
-        activeWs.nodes.some((n) => n.id === sid)
-      );
-      inSavedSplit = validSavedSplit.length >= 2 && validSavedSplit.includes(frameId);
+      const validSavedSplit = findSplitGroupForNode(activeWs, frameId);
+      inSavedSplit = Boolean(validSavedSplit && validSavedSplit.length >= 2);
 
       // Whole connected branch component (works from root or any child frame!)
       const connected = new Set<string>([frameId]);
@@ -1792,7 +1799,10 @@ export const App: React.FC = () => {
         ...prev,
         workspaces: prev.workspaces.map((ws) => {
           if (ws.id === sourceWs.id) {
-            return { ...ws, nodes: remainingNodes, edges: remainingEdges };
+            return removeNodesFromSplitGroups(
+              { ...ws, nodes: remainingNodes, edges: remainingEdges },
+              moveSet
+            );
           }
           if (ws.id === targetWs.id) {
             return {
@@ -2003,21 +2013,31 @@ export const App: React.FC = () => {
           isPrivate,
         });
         if (inSplit && newId) {
-          setFocusedNodeIds((prev) => {
-            if (prev.includes(newId)) return prev;
-            const pIdx = prev.indexOf(parentId);
-            const next = [...prev];
-            if (pIdx !== -1) next.splice(pIdx + 1, 0, newId);
-            else next.push(newId);
-            updateActiveWorkspace((ws) => {
-              if (!ws.savedSplitNodeIds || !ws.savedSplitNodeIds.includes(parentId)) {
-                return ws;
-              }
-              return { ...ws, savedSplitNodeIds: [...next] };
-            });
-            return next;
-          });
+          const prevFocused = focusedNodeIdsRef.current;
+          const nextFocused = prevFocused.includes(newId)
+            ? prevFocused
+            : (() => {
+                const copy = [...prevFocused];
+                const pIdx = copy.indexOf(parentId);
+                if (pIdx !== -1) copy.splice(pIdx + 1, 0, newId);
+                else copy.push(newId);
+                return copy;
+              })();
+          focusedNodeIdsRef.current = nextFocused;
+          setFocusedNodeIds(nextFocused);
+          // Always save into the parent's split group (or start a new group if parent was solo fullscreen)
+          if (nextFocused.length >= 2) {
+            updateActiveWorkspace((ws) => upsertSplitGroup(ws, nextFocused, parentId));
+          }
           setSelectedNodeId(newId);
+          setSelectedNodeIds([newId]);
+          selectGeckoFrameTab(newId);
+          window.setTimeout(() => {
+            selectGeckoFrameTab(newId);
+            focusFrameWebview(newId);
+            setSelectedNodeId(newId);
+            setSelectedNodeIds([newId]);
+          }, 120);
         }
       },
       onCloseFrame: ({ id }) => {
@@ -2042,14 +2062,9 @@ export const App: React.FC = () => {
         pushUndo('Remove frame from split');
         setState((prev) => ({
           ...prev,
-          workspaces: prev.workspaces.map((ws) => {
-            if (!ws.savedSplitNodeIds?.includes(id)) return ws;
-            const remaining = ws.savedSplitNodeIds.filter((sid) => sid !== id);
-            return {
-              ...ws,
-              savedSplitNodeIds: remaining.length >= 2 ? remaining : undefined,
-            };
-          }),
+          workspaces: prev.workspaces.map((ws) =>
+            removeNodesFromSplitGroups(ws, new Set([id]))
+          ),
         }));
         setFocusedNodeIds((prev) => (prev.includes(id) ? prev.filter((fid) => fid !== id) : prev));
         setExtToast({
@@ -2467,13 +2482,14 @@ export const App: React.FC = () => {
           ...prev,
           workspaces: prev.workspaces.map((ws) => {
             if (ws.id === sourceWs.id) {
-              const nextSplit = (ws.savedSplitNodeIds || []).filter((sid) => sid !== nodeId);
-              return {
-                ...ws,
-                nodes: ws.nodes.filter((n) => n.id !== nodeId),
-                edges: ws.edges.filter((e) => e.sourceId !== nodeId && e.targetId !== nodeId),
-                savedSplitNodeIds: nextSplit.length >= 2 ? nextSplit : undefined,
-              };
+              return removeNodesFromSplitGroups(
+                {
+                  ...ws,
+                  nodes: ws.nodes.filter((n) => n.id !== nodeId),
+                  edges: ws.edges.filter((e) => e.sourceId !== nodeId && e.targetId !== nodeId),
+                },
+                new Set([nodeId])
+              );
             }
             if (ws.id === targetWs.id) {
               return {
@@ -2861,15 +2877,16 @@ export const App: React.FC = () => {
           clearPrivateBrowsingData();
         }
       }
-      updateActiveWorkspace((ws) => {
-        const nextSplit = (ws.savedSplitNodeIds || []).filter((sid) => sid !== id);
-        return {
-          ...ws,
-          nodes: ws.nodes.filter((n) => n.id !== id),
-          edges: ws.edges.filter((e) => e.sourceId !== id && e.targetId !== id),
-          savedSplitNodeIds: nextSplit.length >= 2 ? nextSplit : undefined,
-        };
-      });
+      updateActiveWorkspace((ws) =>
+        removeNodesFromSplitGroups(
+          {
+            ...ws,
+            nodes: ws.nodes.filter((n) => n.id !== id),
+            edges: ws.edges.filter((e) => e.sourceId !== id && e.targetId !== id),
+          },
+          new Set([id])
+        )
+      );
 
       if (wasInSplit && remainingSplit.length > 0) {
         if (wasSelectedOnThis) {
@@ -2952,15 +2969,16 @@ export const App: React.FC = () => {
         }
       }
 
-      updateActiveWorkspace((ws) => {
-        const nextSplit = (ws.savedSplitNodeIds || []).filter((sid) => !idSet.has(sid));
-        return {
-          ...ws,
-          nodes: ws.nodes.filter((n) => !idSet.has(n.id)),
-          edges: ws.edges.filter((e) => !idSet.has(e.sourceId) && !idSet.has(e.targetId)),
-          savedSplitNodeIds: nextSplit.length >= 2 ? nextSplit : undefined,
-        };
-      });
+      updateActiveWorkspace((ws) =>
+        removeNodesFromSplitGroups(
+          {
+            ...ws,
+            nodes: ws.nodes.filter((n) => !idSet.has(n.id)),
+            edges: ws.edges.filter((e) => !idSet.has(e.sourceId) && !idSet.has(e.targetId)),
+          },
+          idSet
+        )
+      );
 
       setExtToast({
         status: 'installed',
@@ -3101,14 +3119,9 @@ export const App: React.FC = () => {
     pushUndo('Remove frame from split');
     setState((prev) => ({
       ...prev,
-      workspaces: prev.workspaces.map((ws) => {
-        if (!ws.savedSplitNodeIds?.includes(id)) return ws;
-        const remaining = ws.savedSplitNodeIds.filter((sid) => sid !== id);
-        return {
-          ...ws,
-          savedSplitNodeIds: remaining.length >= 2 ? remaining : undefined,
-        };
-      }),
+      workspaces: prev.workspaces.map((ws) =>
+        removeNodesFromSplitGroups(ws, new Set([id]))
+      ),
     }));
     setFocusedNodeIds((prev) => (prev.includes(id) ? prev.filter((fid) => fid !== id) : prev));
     setExtToast({
@@ -3123,16 +3136,14 @@ export const App: React.FC = () => {
 
   const enterFocusForNode = useCallback(
     (nodeId: string) => {
-      const validSavedSplit = (activeWorkspace.savedSplitNodeIds || []).filter((sid) =>
-        activeWorkspace.nodes.some((n) => n.id === sid)
-      );
-      if (validSavedSplit.length >= 2 && validSavedSplit.includes(nodeId)) {
-        setFocusedNodeIds(validSavedSplit);
+      const savedGroup = findSplitGroupForNode(activeWorkspace, nodeId);
+      if (savedGroup && savedGroup.length >= 2) {
+        setFocusedNodeIds(savedGroup);
       } else {
         setFocusedNodeIds([nodeId]);
       }
     },
-    [activeWorkspace.savedSplitNodeIds, activeWorkspace.nodes]
+    [activeWorkspace.savedSplitNodeIds, activeWorkspace.savedSplitGroups, activeWorkspace.nodes]
   );
 
   frameShortcutRef.current = (id: string, shortcut: string) => {
@@ -3247,25 +3258,19 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Split-screen insert from FocusCarousel (remembers 1 saved split per canvas)
+  // Split-screen insert from FocusCarousel (supports unlimited saved split groups per canvas)
   const handleSplitInsert = useCallback(
     (nodeId: string, insertIndex: number) => {
-      let nextSplit: string[] = [];
-      setFocusedNodeIds((prev) => {
-        const filtered = prev.filter((id) => id !== nodeId);
-        const clampedIdx = Math.max(0, Math.min(filtered.length, insertIndex));
-        filtered.splice(clampedIdx, 0, nodeId);
-        nextSplit = filtered;
-        return filtered;
-      });
-      window.setTimeout(() => {
-        if (nextSplit.length >= 2) {
-          updateActiveWorkspace((ws) => ({
-            ...ws,
-            savedSplitNodeIds: [...nextSplit],
-          }));
-        }
-      }, 0);
+      const prev = focusedNodeIdsRef.current;
+      const filtered = prev.filter((id) => id !== nodeId);
+      const clampedIdx = Math.max(0, Math.min(filtered.length, insertIndex));
+      filtered.splice(clampedIdx, 0, nodeId);
+      const anchorId = prev[0];
+      focusedNodeIdsRef.current = filtered;
+      setFocusedNodeIds(filtered);
+      if (filtered.length >= 2) {
+        updateActiveWorkspace((ws) => upsertSplitGroup(ws, filtered, anchorId));
+      }
       setCarouselOpen(false);
     },
     [updateActiveWorkspace]
@@ -4379,12 +4384,9 @@ export const App: React.FC = () => {
           const useOverviewComposite = overviewZoom || isSingleFrameZoom;
           const selSet = new Set<string>(selectedNodeIds);
           if (selectedNodeId) selSet.add(selectedNodeId);
-          const validActiveSplitIds = (activeWorkspace.savedSplitNodeIds || []).filter((sid) =>
-            activeWorkspace.nodes.some((n) => n.id === sid)
-          );
-          const inSplitSet = new Set<string>(
-            validActiveSplitIds.length >= 2 ? validActiveSplitIds : []
-          );
+          const splitGroups = getWorkspaceSplitGroups(activeWorkspace);
+          const splitGroupNumberMap = getSplitGroupNumberMap(splitGroups);
+          const inSplitSet = new Set<string>(splitGroupNumberMap.keys());
 
           const isMultiSelectIdle =
             Boolean(selectionBox) || (selectedNodeIds.length > 1 && !draggingNodeId);
@@ -4440,6 +4442,7 @@ export const App: React.FC = () => {
                 compositedIds={compositedSet}
                 selectedIds={selSet}
                 inSplitIds={inSplitSet}
+                splitGroupNumbers={splitGroupNumberMap}
                 hoveredNodeId={dockHoveredNodeId}
                 ancestorEdgeIds={lineage.ancestorEdgeIds}
                 descendantEdgeIds={lineage.descendantEdgeIds}
@@ -4599,6 +4602,7 @@ export const App: React.FC = () => {
                             isDockHovered={isWsActive && dockHoveredNodeId === node.id}
                             isZoomFocused={isNodeZoomTarget}
                             isInSavedSplit={isWsActive && inSplitSet.has(node.id)}
+                            splitGroupNumber={isWsActive ? (splitGroupNumberMap.get(node.id) ?? null) : null}
                       isInLineage={isWsActive && lineage.lineageNodeIds.has(node.id)}
                       hasSelection={isWsActive && Boolean(selectedNodeId)}
                       isAudible={Boolean(audibleMap[node.id])}
@@ -4718,38 +4722,29 @@ export const App: React.FC = () => {
                       }}
                       onSplitReorder={(dragId, clientX) => {
                         setSplitDrag(null);
-                        setFocusedNodeIds((prev) => {
-                          if (prev.length < 2) return prev;
-                          const fromIdx = prev.indexOf(dragId);
-                          if (fromIdx === -1) return prev;
-                          const ratio = Math.max(
-                            0,
-                            Math.min(0.9999, clientX / Math.max(1, window.innerWidth))
-                          );
-                          const targetIdx = Math.floor(ratio * prev.length);
-                          if (targetIdx === fromIdx) return prev;
-                          const next = [...prev];
-                          next.splice(fromIdx, 1);
-                          next.splice(targetIdx, 0, dragId);
-                          setSplitWeights((wPrev) => {
-                            if (wPrev.length !== prev.length) return wPrev;
-                            const nextW = [...wPrev];
-                            const [movedW] = nextW.splice(fromIdx, 1);
-                            nextW.splice(targetIdx, 0, movedW);
-                            return nextW;
-                          });
-                          updateActiveWorkspace((ws) => {
-                            if (
-                              !ws.savedSplitNodeIds ||
-                              ws.savedSplitNodeIds.length < 2 ||
-                              !ws.savedSplitNodeIds.includes(dragId)
-                            ) {
-                              return ws;
-                            }
-                            return { ...ws, savedSplitNodeIds: [...next] };
-                          });
-                          return next;
+                        const prev = focusedNodeIdsRef.current;
+                        if (prev.length < 2) return;
+                        const fromIdx = prev.indexOf(dragId);
+                        if (fromIdx === -1) return;
+                        const ratio = Math.max(
+                          0,
+                          Math.min(0.9999, clientX / Math.max(1, window.innerWidth))
+                        );
+                        const targetIdx = Math.floor(ratio * prev.length);
+                        if (targetIdx === fromIdx) return;
+                        const next = [...prev];
+                        next.splice(fromIdx, 1);
+                        next.splice(targetIdx, 0, dragId);
+                        focusedNodeIdsRef.current = next;
+                        setFocusedNodeIds(next);
+                        setSplitWeights((wPrev) => {
+                          if (wPrev.length !== prev.length) return wPrev;
+                          const nextW = [...wPrev];
+                          const [movedW] = nextW.splice(fromIdx, 1);
+                          nextW.splice(targetIdx, 0, movedW);
+                          return nextW;
                         });
+                        updateActiveWorkspace((ws) => upsertSplitGroup(ws, next, dragId));
                       }}
                       onZoomFitToggle={handleZoomFitToggle}
                       onClose={handleCloseNode}

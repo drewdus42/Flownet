@@ -16,6 +16,7 @@ interface CanvasOverviewLayerProps {
   compositedIds: Set<string>;
   selectedIds: Set<string>;
   inSplitIds: Set<string>;
+  splitGroupNumbers?: Map<string, number>;
   hoveredNodeId?: string | null;
   ancestorEdgeIds: Set<string>;
   descendantEdgeIds: Set<string>;
@@ -48,6 +49,7 @@ export const CanvasOverviewLayer = React.memo(
         compositedIds,
         selectedIds,
         inSplitIds,
+        splitGroupNumbers,
         hoveredNodeId = null,
         ancestorEdgeIds,
         descendantEdgeIds,
@@ -121,6 +123,7 @@ export const CanvasOverviewLayer = React.memo(
         camera,
         selectedIds,
         inSplitIds,
+        splitGroupNumbers,
         hoveredNodeId,
         ancestorEdgeIds,
         descendantEdgeIds,
@@ -136,6 +139,7 @@ export const CanvasOverviewLayer = React.memo(
         camera,
         selectedIds,
         inSplitIds,
+        splitGroupNumbers,
         hoveredNodeId,
         ancestorEdgeIds,
         descendantEdgeIds,
@@ -252,6 +256,39 @@ export const CanvasOverviewLayer = React.memo(
           ctx.textBaseline = 'middle';
         }
 
+        const drawSplitBadge = (bx0: number, by0: number, nodeId: string) => {
+          const groupNum = props.splitGroupNumbers?.get(nodeId);
+          if (groupNum == null) return;
+          const label = String(groupNum);
+          const padX = 7 * invZoom;
+          const badgeH = 20 * invZoom;
+          const fontPx = Math.round(12 * invZoom);
+          ctx.font = `700 ${fontPx}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+          const textW = ctx.measureText(label).width;
+          const badgeW = Math.max(badgeH, textW + padX * 2);
+          const bx = bx0 + 6 * invZoom;
+          const by = by0 + 6 * invZoom;
+          const br = 5 * invZoom;
+          ctx.fillStyle = props.splitOutlineColor;
+          ctx.beginPath();
+          ctx.moveTo(bx + br, by);
+          ctx.lineTo(bx + badgeW - br, by);
+          ctx.quadraticCurveTo(bx + badgeW, by, bx + badgeW, by + br);
+          ctx.lineTo(bx + badgeW, by + badgeH - br);
+          ctx.quadraticCurveTo(bx + badgeW, by + badgeH, bx + badgeW - br, by + badgeH);
+          ctx.lineTo(bx + br, by + badgeH);
+          ctx.quadraticCurveTo(bx, by + badgeH, bx, by + badgeH - br);
+          ctx.lineTo(bx, by + br);
+          ctx.quadraticCurveTo(bx, by, bx + br, by);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = '#090a10';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, bx + badgeW / 2, by + badgeH / 2 + 0.5 * invZoom);
+          ctx.textAlign = 'left';
+        };
+
         const activeDrag = dragRef.current;
         for (const node of props.sortedCompositedNodes) {
           const isDragged = Boolean(activeDrag?.ids.has(node.id));
@@ -320,6 +357,7 @@ export const CanvasOverviewLayer = React.memo(
             ctx.strokeStyle = borderColor;
             ctx.lineWidth = strokeW;
             ctx.strokeRect(nx, ny, node.width, node.height);
+            drawSplitBadge(nx, ny, node.id);
             continue;
           }
 
@@ -346,6 +384,7 @@ export const CanvasOverviewLayer = React.memo(
           ctx.strokeStyle = borderColor;
           ctx.lineWidth = strokeW;
           ctx.strokeRect(nx, ny, node.width, node.height);
+          drawSplitBadge(nx, ny, node.id);
         }
 
         ctx.restore();
@@ -369,6 +408,7 @@ export const CanvasOverviewLayer = React.memo(
         camera,
         selectedIds,
         inSplitIds,
+        splitGroupNumbers,
         hoveredNodeId,
         ancestorEdgeIds,
         descendantEdgeIds,

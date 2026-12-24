@@ -92,6 +92,7 @@ export interface Workspace {
   edges: ProvenanceEdge[];
   bookmarks?: CanvasBookmarkItem[];
   savedSplitNodeIds?: string[];
+  savedSplitGroups?: string[][];
 }
 
 export interface BookmarkItem {

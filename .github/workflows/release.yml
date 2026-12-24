@@ -98,6 +98,16 @@ jobs:
             Copy-Item -Force 'chrome\icons\default\*' $iconsDst
           }
 
+      - name: Rebrand Windows runtime executable (flownet-browser.exe)
+        shell: pwsh
+        env:
+          FLOWNET_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          python scripts/rebrand_windows_runtime.py --version "$env:FLOWNET_VERSION"
+          if (-not (Test-Path 'runtime\flownet-browser.exe')) {
+            throw "flownet-browser.exe not found after rebranding!"
+          }
+
       - name: Build Inno Setup installer
         shell: pwsh
         env:

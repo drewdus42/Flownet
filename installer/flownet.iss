@@ -50,3 +50,24 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  AppDir: String;
+  PsCmd: String;
+  ResultCode: Integer;
+begin
+  Result := '';
+  AppDir := ExpandConstant('{app}');
+  StringChange(AppDir, '''', '''''');
+  // Wait briefly for Flownet's graceful shutdown, then force-stop ONLY lingering
+  // Flownet.exe / {app}\runtime\*.exe child processes so DLLs like
+  // CoreMessagingXP.dll are unlocked — never touches regular Mozilla Firefox.
+  PsCmd := '-NoProfile -NonInteractive -WindowStyle Hidden -Command "' +
+    '$dir = ''' + AppDir + '\''; ' +
+    'Start-Sleep -Milliseconds 1200; ' +
+    '$procs = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) }; ' +
+    'if ($procs) { $procs | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800 }"';
+  Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
