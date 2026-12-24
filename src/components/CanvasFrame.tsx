@@ -749,6 +749,7 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
             {pinnedExtensions.map((ext) => (
               <button
                 key={ext.id}
+                data-ext-id={ext.id}
                 type="button"
                 className="frame-btn frame-pinned-ext-btn"
                 onClick={(e) => {

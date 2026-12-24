@@ -350,6 +350,7 @@ export const App: React.FC = () => {
       rawUrl: string,
       parentNode?: CanvasFrameNode,
       options?: {
+        id?: string;
         zoomFit?: boolean;
         animateZoom?: boolean;
         isPrivate?: boolean;
@@ -1335,6 +1336,7 @@ export const App: React.FC = () => {
       rawUrl: string,
       parentNode?: CanvasFrameNode,
       options?: {
+        id?: string;
         zoomFit?: boolean;
         animateZoom?: boolean;
         isPrivate?: boolean;
@@ -1343,7 +1345,7 @@ export const App: React.FC = () => {
     ): string => {
       const url = normalizeUserInputToUrl(rawUrl, state.searchEngine, state.customSearchUrl);
       pushUndo(parentNode ? 'Branch frame' : 'New frame');
-      const id = `n${Date.now()}${Math.floor(Math.random() * 1000)}`;
+      const id = options?.id || `n${Date.now()}${Math.floor(Math.random() * 1000)}`;
       const rect = viewportRef.current?.getBoundingClientRect();
 
       const { width: frameW, height: frameH } = computeNewFrameDimensions(
@@ -1982,9 +1984,10 @@ export const App: React.FC = () => {
           })),
         }));
       },
-      onSpawnChild: ({ parentId, url, isPrivate }) => {
+      onSpawnChild: ({ parentId, url, id, isPrivate }) => {
         const now = Date.now();
         if (
+          !id &&
           lastChildSpawnRef.current.url === url &&
           now - lastChildSpawnRef.current.ts < 500
         ) {
@@ -1994,6 +1997,7 @@ export const App: React.FC = () => {
         const parent = activeNodesRef.current.find((n) => n.id === parentId);
         const inSplit = isInFocusModeRef.current;
         const newId = createFrameRef.current(url, parent, {
+          id,
           zoomFit: !inSplit,
           animateZoom: !inSplit,
           isPrivate,
@@ -2015,6 +2019,9 @@ export const App: React.FC = () => {
           });
           setSelectedNodeId(newId);
         }
+      },
+      onCloseFrame: ({ id }) => {
+        if (id) deleteFramesRef.current([id]);
       },
       onOpenLinkInWorkspace: (payload) => {
         openLinkInWorkspaceRef.current(payload);

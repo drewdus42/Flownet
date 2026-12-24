@@ -275,9 +275,13 @@ function ensureActorBridgeListener(): void {
         screenX?: number;
         screenY?: number;
         linkUrl?: string;
+        linkText?: string;
         imageUrl?: string;
         selectionText?: string;
         isEditable?: boolean;
+        inFrame?: boolean;
+        frameUrl?: string;
+        pageUrl?: string;
         docLang?: string;
       };
       const br = p.id ? browsers.get(p.id) : undefined;
@@ -502,6 +506,8 @@ export function emitBridgeEvent(event: string, payload: unknown): void {
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 let activeContextMenuEl: HTMLDivElement | null = null;
+let lastContextMenuClientPos: { x: number; y: number } | null = null;
+let extPopupWinInterceptorInstalled = false;
 
 interface CanvasMenuWorkspaceInfo {
   id: string;
@@ -689,11 +695,565 @@ function appendCanvasSubmenu(
   menu.appendChild(subWrap);
 }
 
+let activeExtContextMenuPopup: Element | null = null;
+
+function resolveExtIdFromUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'moz-extension:') return '';
+    const uuid = parsed.hostname.toLowerCase();
+    const w = window as unknown as {
+      Services?: {
+        prefs?: { getStringPref?: (key: string, def: string) => string };
+        io?: { newURI?: (spec: string) => unknown };
+      };
+      WebExtensionPolicy?: {
+        getByURI?: (uri: unknown) => { id?: string } | null;
+      };
+    };
+    try {
+      const uri = w.Services?.io?.newURI?.(url);
+      const id = uri ? w.WebExtensionPolicy?.getByURI?.(uri)?.id : '';
+      if (id) return id;
+    } catch (_) {}
+    const raw = w.Services?.prefs?.getStringPref?.('extensions.webextensions.uuids', '{}') || '{}';
+    const map = JSON.parse(raw) as Record<string, string>;
+    for (const [extId, extUuid] of Object.entries(map)) {
+      if (String(extUuid).toLowerCase() === uuid) return extId;
+    }
+  } catch (_) {}
+  return '';
+}
+
+function extractFirstUrlFromWindowArgs(win: Window): string {
+  try {
+    const args = (win as unknown as { arguments?: ArrayLike<unknown> }).arguments;
+    if (!args || args.length === 0) return '';
+    const first = args[0] as {
+      data?: string;
+      length?: number;
+      queryElementAt?: (idx: number, iid: unknown) => { data?: string };
+      QueryInterface?: (iid: unknown) => { data?: string };
+    } | string | null;
+    if (typeof first === 'string') return first;
+    const Ci = (window as unknown as {
+      Ci?: { nsISupportsString?: unknown; nsIArray?: unknown };
+    }).Ci;
+    if (first && typeof first === 'object') {
+      if (typeof first.data === 'string' && first.data) return first.data;
+      if (typeof first.QueryInterface === 'function' && Ci?.nsISupportsString) {
+        try {
+          const s = first.QueryInterface(Ci.nsISupportsString);
+          if (typeof s?.data === 'string' && s.data) return s.data;
+        } catch (_) {}
+      }
+      if (
+        typeof first.queryElementAt === 'function' &&
+        typeof first.length === 'number' &&
+        first.length > 0 &&
+        Ci?.nsISupportsString
+      ) {
+        try {
+          const item = first.queryElementAt(0, Ci.nsISupportsString);
+          if (typeof item?.data === 'string' && item.data) return item.data;
+        } catch (_) {}
+      }
+    }
+  } catch (_) {}
+  return '';
+}
+
+function isWebExtPopupWindow(win: Window): boolean {
+  try {
+    const args = (win as unknown as { arguments?: ArrayLike<unknown> }).arguments;
+    const bag = args?.[1] as { getPropertyAsBool?: (k: string) => boolean } | null | undefined;
+    if (bag && typeof bag.getPropertyAsBool === 'function') {
+      try {
+        if (bag.getPropertyAsBool('web-extension-popup-window')) return true;
+      } catch (_) {}
+    }
+  } catch (_) {}
+  return false;
+}
+
+function installExtensionPopupWindowInterceptor(): void {
+  if (extPopupWinInterceptorInstalled) return;
+  extPopupWinInterceptorInstalled = true;
+  try {
+    const w = window as unknown as {
+      Services?: {
+        ww?: {
+          registerNotification?: (obs: unknown) => void;
+        };
+      };
+    };
+    const observer = {
+      observe(subject: unknown, topic?: string) {
+        if (topic !== 'domwindowopened') return;
+        const opened = subject as Window & {
+          __flownetCheckedPopup?: boolean;
+          outerWidth?: number;
+          outerHeight?: number;
+          moveTo?: (x: number, y: number) => void;
+          close?: () => void;
+        };
+        if (!opened || opened === window || opened.__flownetCheckedPopup) return;
+        opened.__flownetCheckedPopup = true;
+
+        let handled = false;
+        const handlePopup = () => {
+          if (handled) return;
+          try {
+            const loc = String(opened.location?.href || '');
+            // Ignore Flownet's own window
+            if (loc.startsWith('chrome://flownet/')) return;
+            const url = extractFirstUrlFromWindowArgs(opened);
+            const isExtPopup =
+              isWebExtPopupWindow(opened) &&
+              Boolean(url && url.toLowerCase().startsWith('moz-extension://'));
+            if (!isExtPopup) return;
+            handled = true;
+
+            const width =
+              typeof opened.outerWidth === 'number' && opened.outerWidth >= 200
+                ? opened.outerWidth
+                : 410;
+            const height =
+              typeof opened.outerHeight === 'number' && opened.outerHeight >= 180
+                ? opened.outerHeight
+                : 560;
+
+            // Hide the native OS window immediately BEFORE first paint so zero flash appears
+            try {
+              const Ci = (window as unknown as {
+                Ci?: {
+                  nsIInterfaceRequestor?: unknown;
+                  nsIWebNavigation?: unknown;
+                  nsIDocShellTreeItem?: unknown;
+                  nsIBaseWindow?: unknown;
+                };
+              }).Ci;
+              if (Ci?.nsIInterfaceRequestor && Ci?.nsIWebNavigation && Ci?.nsIDocShellTreeItem && Ci?.nsIBaseWindow) {
+                const req = (opened as unknown as {
+                  QueryInterface?: (iid: unknown) => { getInterface: (iid: unknown) => { QueryInterface: (iid: unknown) => { treeOwner?: { QueryInterface: (iid: unknown) => { visibility: boolean } } } } };
+                }).QueryInterface?.(Ci.nsIInterfaceRequestor);
+                const baseWin = req
+                  ?.getInterface(Ci.nsIWebNavigation)
+                  ?.QueryInterface(Ci.nsIDocShellTreeItem)
+                  ?.treeOwner?.QueryInterface(Ci.nsIBaseWindow);
+                if (baseWin) baseWin.visibility = false;
+              }
+            } catch (_) {}
+            try {
+              opened.moveTo?.(-32000, -32000);
+              opened.resizeTo?.(1, 1);
+            } catch (_) {}
+            try {
+              if (opened.document?.documentElement) {
+                opened.document.documentElement.style.opacity = '0';
+              }
+            } catch (_) {}
+
+            const extId = resolveExtIdFromUrl(url);
+            const cardId = selectedFrameTabId || '';
+            const targetBrowser = cardId ? browsers.get(cardId) : undefined;
+            const pageUrl = targetBrowser?.currentURI?.spec || '';
+            const pageTitle = targetBrowser?.contentTitle || '';
+
+            // Anchor directly beneath the active frame's top bar (same spot as clicking the extension button)
+            let posX = Math.round((window.innerWidth - width) / 2);
+            let posY = 64;
+            const frameEl = cardId
+              ? (document.querySelector(`[data-node-id="${cardId}"]`) as HTMLElement | null)
+              : null;
+            const headerEl = frameEl?.querySelector('.frame-header') as HTMLElement | null;
+            const pinnedBtn = extId
+              ? (frameEl?.querySelector(`[data-ext-id="${extId}"]`) as HTMLElement | null)
+              : null;
+            const menuBtn = frameEl?.querySelector('.frame-right-btns') as HTMLElement | null;
+            if (pinnedBtn) {
+              const r = pinnedBtn.getBoundingClientRect();
+              posX = Math.round(r.right - width);
+              posY = Math.round(r.bottom + 8);
+            } else if (menuBtn) {
+              const r = menuBtn.getBoundingClientRect();
+              posX = Math.round(r.right - width);
+              posY = Math.round(r.bottom + 8);
+            } else if (headerEl) {
+              const r = headerEl.getBoundingClientRect();
+              posX = Math.round(r.right - width - 12);
+              posY = Math.round(r.bottom + 8);
+            } else if (lastContextMenuClientPos) {
+              posX = lastContextMenuClientPos.x;
+              posY = lastContextMenuClientPos.y;
+            }
+
+            openExtensionPopup({
+              extId,
+              cardId,
+              url,
+              pageUrl,
+              pageTitle,
+              screenX: posX,
+              screenY: posY,
+              width,
+              height,
+              skipActionTrigger: true,
+            });
+
+            // Close the hidden temporary OS window as soon as DOMContentLoaded resolves
+            let closed = false;
+            const closeTemp = () => {
+              if (closed) return;
+              closed = true;
+              try {
+                opened.close?.();
+              } catch (_) {}
+            };
+            try {
+              opened.addEventListener('DOMContentLoaded', () => window.setTimeout(closeTemp, 0), { once: true });
+            } catch (_) {}
+            window.setTimeout(closeTemp, 40);
+          } catch (_) {}
+        };
+
+        // Check immediately (arguments may already be attached), and also on DOMContentLoaded
+        handlePopup();
+        if (!handled) {
+          try {
+            opened.addEventListener('DOMContentLoaded', handlePopup, { once: true });
+          } catch (_) {}
+        }
+      },
+    };
+    w.Services?.ww?.registerNotification?.(observer);
+  } catch (err) {
+    console.warn('[Flownet] Failed to install ext popup window interceptor:', err);
+  }
+}
+
+function ensureExtContextMenuHost(): Element | null {
+  try {
+    const existing = document.getElementById('contentAreaContextMenu');
+    if (existing) return existing;
+
+    const host = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+    host.id = 'flownet-ext-menu-shim-host';
+    host.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:0;height:0;overflow:hidden;pointer-events:none;visibility:hidden;';
+
+    const makePopup = (popupId: string) => {
+      const p = document.createElementNS(
+        'http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul',
+        'menupopup'
+      ) as Element & {
+        documentGlobal?: Window;
+      };
+      p.id = popupId;
+      if (!('documentGlobal' in p)) {
+        Object.defineProperty(p, 'documentGlobal', {
+          configurable: true,
+          get() {
+            return window;
+          },
+        });
+      }
+      host.appendChild(p);
+      return p;
+    };
+
+    const mainPopup = makePopup('contentAreaContextMenu');
+    // Stubs expected by Firefox's ext-menus.js menuTracker.onWindowOpen
+    for (const stubId of [
+      'placesContext',
+      'menu_ToolsPopup',
+      'tabContextMenu',
+      'sidebar-bookmarks-context-menu',
+    ]) {
+      if (!document.getElementById(stubId)) {
+        makePopup(stubId);
+      }
+    }
+    (document.body || document.documentElement).appendChild(host);
+    return mainPopup;
+  } catch {
+    return null;
+  }
+}
+
+function notifyExtContextMenuHidden(): void {
+  if (!activeExtContextMenuPopup) return;
+  const popup = activeExtContextMenuPopup;
+  activeExtContextMenuPopup = null;
+  try {
+    popup.dispatchEvent(new Event('popuphidden', { bubbles: false }));
+  } catch (_) {}
+}
+
+function appendWebExtensionMenuItems(
+  menu: HTMLDivElement,
+  menuX: number,
+  frameId: string,
+  browser: GeckoBrowserElement,
+  data: {
+    linkUrl?: string;
+    linkText?: string;
+    imageUrl?: string;
+    selectionText?: string;
+    isEditable?: boolean;
+    inFrame?: boolean;
+    frameUrl?: string;
+    pageUrl?: string;
+  }
+): void {
+  try {
+    ensureGBrowserShim();
+    const xulMenu = ensureExtContextMenuHost();
+    if (!xulMenu) return;
+    // Clear any leftovers before asking ext-menus.js to populate
+    try {
+      xulMenu.dispatchEvent(new Event('popuphidden', { bubbles: false }));
+    } catch (_) {}
+    while (xulMenu.firstChild) {
+      xulMenu.firstChild.remove();
+    }
+
+    const w = window as unknown as GeckoGlobals & {
+      Services?: {
+        obs?: {
+          notifyObservers?: (subject: unknown, topic: string, data?: string) => void;
+        };
+      };
+    };
+    const obs = w.Services?.obs;
+    if (!obs?.notifyObservers) return;
+
+    const nativeTab = frameTabs.get(frameId) || browserToTab.get(browser) || null;
+    const pageUrl = data.pageUrl || browser.currentURI?.spec || '';
+    const contextData: Record<string, unknown> = {
+      menu: xulMenu,
+      tab: nativeTab,
+      pageUrl,
+      onLink: Boolean(data.linkUrl),
+      onImage: Boolean(data.imageUrl),
+      onVideo: false,
+      onAudio: false,
+      onPassword: false,
+      onEditable: Boolean(data.isEditable),
+      isTextSelected: Boolean(data.selectionText),
+      inFrame: Boolean(data.inFrame),
+    };
+    if (data.linkUrl) {
+      contextData.linkUrl = data.linkUrl;
+      contextData.linkText = data.linkText || '';
+    }
+    if (data.imageUrl) {
+      contextData.srcUrl = data.imageUrl;
+      contextData.mediaType = 'image';
+    }
+    if (data.selectionText) {
+      contextData.selectionText = data.selectionText;
+    }
+    if (data.inFrame && data.frameUrl) {
+      contextData.frameUrl = data.frameUrl;
+    }
+
+    obs.notifyObservers({ wrappedJSObject: contextData }, 'on-build-contextmenu');
+
+    const rawChildren = Array.from(xulMenu.children);
+    if (rawChildren.length === 0) return;
+
+    activeExtContextMenuPopup = xulMenu;
+
+    const triggerXulCommand = (xulEl: Element) => {
+      try {
+        const ev = new MouseEvent('command', {
+          bubbles: false,
+          cancelable: true,
+          button: 0,
+        });
+        xulEl.dispatchEvent(ev);
+      } catch {
+        try {
+          xulEl.dispatchEvent(new Event('command', { bubbles: false, cancelable: true }));
+        } catch (_) {}
+      }
+      closeFlownetContextMenu();
+    };
+
+    const renderList = (container: HTMLDivElement, nodes: Element[], depth: number) => {
+      let emittedAny = false;
+      let pendingSep = false;
+
+      for (const el of nodes) {
+        const tag = (el.localName || el.tagName || '').toLowerCase();
+        if (tag === 'menuseparator') {
+          if (emittedAny) pendingSep = true;
+          continue;
+        }
+        const label = el.getAttribute('label') || '';
+        if (!label) continue;
+        const hidden = el.getAttribute('hidden') === 'true';
+        if (hidden) continue;
+
+        if (pendingSep) {
+          const sep = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+          sep.style.cssText = 'height: 1px; background: rgba(255,255,255,0.1); margin: 4px 6px;';
+          container.appendChild(sep);
+          pendingSep = false;
+        }
+
+        const disabled = el.getAttribute('disabled') === 'true';
+        const iconUrl = el.getAttribute('image') || '';
+        const itemType = el.getAttribute('type') || '';
+        const checked = el.getAttribute('checked') === 'true';
+
+        const makeRowContent = (btn: HTMLButtonElement, isSub: boolean) => {
+          btn.style.cssText = `
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            text-align: left;
+            padding: 7px 10px;
+            border: none;
+            border-radius: 6px;
+            background: transparent;
+            color: ${disabled ? 'rgba(243,244,246,0.42)' : '#f3f4f6'};
+            font-size: 13px;
+            cursor: ${disabled ? 'default' : 'pointer'};
+            white-space: nowrap;
+            overflow: hidden;
+          `;
+          if (itemType === 'checkbox' || itemType === 'radio') {
+            const mark = document.createElementNS(HTML_NS, 'span') as HTMLSpanElement;
+            mark.textContent = checked ? (itemType === 'radio' ? '●' : '✓') : '';
+            mark.style.cssText = 'width:16px;height:16px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;font-size:12px;color:#a5b4fc;';
+            btn.appendChild(mark);
+          } else if (iconUrl) {
+            const img = document.createElementNS(HTML_NS, 'img') as HTMLImageElement;
+            img.src = iconUrl;
+            img.alt = '';
+            img.style.cssText = 'width:16px;height:16px;flex-shrink:0;object-fit:contain;border-radius:3px;';
+            btn.appendChild(img);
+          }
+          const span = document.createElementNS(HTML_NS, 'span') as HTMLSpanElement;
+          span.textContent = label;
+          span.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;';
+          btn.appendChild(span);
+          if (isSub) {
+            const arrow = document.createElementNS(HTML_NS, 'span') as HTMLSpanElement;
+            arrow.textContent = '▸';
+            arrow.style.cssText = 'font-size:11px;opacity:0.7;flex-shrink:0;';
+            btn.appendChild(arrow);
+          }
+        };
+
+        if (tag === 'menu' && el.firstElementChild) {
+          const childNodes = Array.from(el.firstElementChild.children);
+          const subWrap = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+          subWrap.style.cssText = 'position: relative; width: 100%;';
+
+          const trigger = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+          trigger.type = 'button';
+          trigger.disabled = disabled;
+          makeRowContent(trigger, true);
+
+          const openLeft = menuX > window.innerWidth - 520;
+          const bridge = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+          bridge.style.cssText = `
+            display: none;
+            position: absolute;
+            top: -5px;
+            ${openLeft ? 'right: 100%; padding-right: 6px;' : 'left: 100%; padding-left: 6px;'}
+            z-index: 1000000;
+          `;
+          const panel = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+          panel.style.cssText = `
+            min-width: 210px;
+            max-width: 300px;
+            max-height: 70vh;
+            overflow-y: auto;
+            background: rgba(18, 20, 30, 0.98);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 10px;
+            padding: 5px;
+            box-shadow: 0 16px 40px rgba(0, 0, 0, 0.68);
+          `;
+          if (depth < 3) {
+            renderList(panel, childNodes, depth + 1);
+          }
+          bridge.appendChild(panel);
+
+          let timer: number | null = null;
+          const openSub = () => {
+            if (disabled) return;
+            if (timer !== null) {
+              window.clearTimeout(timer);
+              timer = null;
+            }
+            trigger.style.background = 'rgba(124, 140, 255, 0.24)';
+            bridge.style.display = 'block';
+          };
+          const closeSub = () => {
+            if (timer !== null) window.clearTimeout(timer);
+            timer = window.setTimeout(() => {
+              timer = null;
+              trigger.style.background = 'transparent';
+              bridge.style.display = 'none';
+            }, 220);
+          };
+          subWrap.addEventListener('mouseenter', openSub);
+          subWrap.addEventListener('mouseleave', closeSub);
+          bridge.addEventListener('mouseenter', openSub);
+          bridge.addEventListener('mouseleave', closeSub);
+
+          subWrap.append(trigger, bridge);
+          container.appendChild(subWrap);
+          emittedAny = true;
+        } else if (tag === 'menuitem') {
+          const btn = document.createElementNS(HTML_NS, 'button') as HTMLButtonElement;
+          btn.type = 'button';
+          btn.disabled = disabled;
+          makeRowContent(btn, false);
+          if (!disabled) {
+            btn.addEventListener('mouseenter', () => {
+              btn.style.background = 'rgba(124, 140, 255, 0.24)';
+            });
+            btn.addEventListener('mouseleave', () => {
+              btn.style.background = 'transparent';
+            });
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              triggerXulCommand(el);
+            });
+          }
+          container.appendChild(btn);
+          emittedAny = true;
+        }
+      }
+    };
+
+    const temp = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+    renderList(temp, rawChildren, 0);
+    if (temp.children.length > 0) {
+      const sep = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
+      sep.style.cssText = 'height: 1px; background: rgba(255,255,255,0.1); margin: 4px 6px;';
+      menu.appendChild(sep);
+      while (temp.firstChild) {
+        menu.appendChild(temp.firstChild);
+      }
+    }
+  } catch (err) {
+    console.warn('[Flownet] ext context menu build error:', err);
+  }
+}
+
 function closeFlownetContextMenu(): void {
   if (activeContextMenuEl) {
     activeContextMenuEl.remove();
     activeContextMenuEl = null;
   }
+  notifyExtContextMenuHidden();
 }
 
 interface TranslationsActorLike {
@@ -1010,9 +1570,13 @@ function showFlownetContextMenu(
     screenX?: number;
     screenY?: number;
     linkUrl?: string;
+    linkText?: string;
     imageUrl?: string;
     selectionText?: string;
     isEditable?: boolean;
+    inFrame?: boolean;
+    frameUrl?: string;
+    pageUrl?: string;
     docLang?: string;
   }
 ): void {
@@ -1023,6 +1587,7 @@ function showFlownetContextMenu(
   const originY = typeof w.mozInnerScreenY === 'number' ? w.mozInnerScreenY : window.screenY;
   const x = Math.max(8, Math.min(window.innerWidth - 260, (data.screenX || 0) - originX));
   const y = Math.max(8, Math.min(window.innerHeight - 300, (data.screenY || 0) - originY));
+  lastContextMenuClientPos = { x, y };
 
   const menu = document.createElementNS(HTML_NS, 'div') as HTMLDivElement;
   menu.style.cssText = `
@@ -1592,9 +2157,21 @@ function showFlownetContextMenu(
   });
   menu.appendChild(delBtn);
 
+  // Append WebExtension browser.menus / browser.contextMenus items (e.g. Linker, uBlock Origin)
+  appendWebExtensionMenuItems(menu, x, id, browser, data);
+
   const mountTarget = document.getElementById('root') || document.documentElement;
   mountTarget.appendChild(menu);
   activeContextMenuEl = menu;
+
+  // Clamp final menu position so tall menus with extension items stay inside the viewport
+  try {
+    const rect = menu.getBoundingClientRect();
+    const clampedLeft = Math.max(8, Math.min(window.innerWidth - rect.width - 8, rect.left));
+    const clampedTop = Math.max(8, Math.min(window.innerHeight - rect.height - 8, rect.top));
+    menu.style.left = `${clampedLeft}px`;
+    menu.style.top = `${clampedTop}px`;
+  } catch (_) {}
 
   const cleanup = () => {
     closeFlownetContextMenu();
@@ -3113,17 +3690,30 @@ function ensureGBrowserShim(): void {
     removeTabsProgressListener(listener: Record<string, (...args: unknown[]) => void>): void {
       if (listener) tabsProgressListeners.delete(listener);
     },
-    addTab(url: string): FlownetNativeTab | null {
-      if (typeof url === 'string' && url) {
+    addTab(url: string, options?: { inBackground?: boolean; userContextId?: number }): FlownetNativeTab | null {
+      const targetUrl = typeof url === 'string' && url ? url : 'about:blank';
+      const newId = `n${Date.now()}${Math.floor(Math.random() * 1000)}`;
+      const nativeTab = createPendingFrameTab(newId, targetUrl);
+      if (typeof options?.userContextId === 'number') {
+        nativeTab.userContextId = options.userContextId;
+      }
+      if (targetUrl && targetUrl !== 'about:blank') {
         emitBridgeEvent('spawn-child-frame', {
           parentId: selectedFrameTabId || '',
-          url,
+          url: targetUrl,
+          id: newId,
+          isPrivate: Boolean(options?.userContextId === PRIVATE_USER_CONTEXT_ID),
         });
       }
-      return getSelectedNativeTab();
+      try {
+        nativeTab.dispatchEvent(new Event('TabOpen', { bubbles: true }));
+      } catch (_) {}
+      return nativeTab;
     },
-    removeTab(_tab: FlownetNativeTab): void {
-      // Managed by Flownet React state
+    removeTab(tab: FlownetNativeTab): void {
+      if (tab?.flownetFrameId) {
+        emitBridgeEvent('close-frame', { id: tab.flownetFrameId });
+      }
     },
     loadURI(uri: { spec?: string } | string): void {
       const spec = typeof uri === 'string' ? uri : uri?.spec;
@@ -3147,6 +3737,64 @@ function ensureGBrowserShim(): void {
       delayedStartupFinished: true,
     };
   }
+  ensureExtContextMenuHost();
+  notifyWebExtensionsBrowserReady();
+  installExtensionPopupWindowInterceptor();
+}
+
+function createPendingFrameTab(id: string, url: string): FlownetNativeTab {
+  if (!tabShimContainer && document.body) {
+    const div = document.createElement('div');
+    div.id = 'flownet-tab-shim-container';
+    div.style.display = 'none';
+    document.body.appendChild(div);
+    tabShimContainer = div;
+  }
+  const existing = frameTabs.get(id);
+  if (existing) return existing;
+
+  const stubBrowser = {
+    currentURI: { spec: url || 'about:blank' },
+    contentTitle: '',
+    ownerGlobal: window,
+    getAttribute: (name: string) => (name === 'data-flownet-frame-id' ? id : ''),
+    setAttribute: () => {},
+    hasAttribute: (name: string) => name === 'data-flownet-frame-id',
+  } as unknown as GeckoBrowserElement;
+
+  const el = document.createElement('div') as FlownetNativeTab;
+  el.setAttribute('data-flownet-tab-id', id);
+  el.flownetFrameId = id;
+  el.linkedBrowser = stubBrowser;
+  el.linkedPanel = `flownet-panel-${id}`;
+  el.selected = frameTabs.size === 0;
+  el.pinned = false;
+  el.hidden = false;
+  el.muted = false;
+  el.muteReason = null;
+  el.soundPlaying = false;
+  el.lastAccessed = Date.now();
+  el.userContextId = 0;
+  el.openerTab = null;
+  el.undiscardable = true;
+  el.label = '';
+  el.image = '';
+  Object.defineProperty(el, 'documentGlobal', {
+    configurable: true,
+    get() {
+      return window;
+    },
+  });
+  Object.defineProperty(el, 'index', {
+    configurable: true,
+    get() {
+      const idx = getTabList().indexOf(el);
+      return idx >= 0 ? idx : 0;
+    },
+  });
+  tabShimContainer?.appendChild(el);
+  frameTabs.set(id, el);
+  return el;
 }
 
 function registerFrameTab(
@@ -3715,6 +4363,33 @@ export async function installStoreExtension(
 // Floating Per-Frame Gecko WebExtension Popup Host
 // ============================================================
 let activePopupOverlay: HTMLDivElement | null = null;
+let extensionStartupNotified = false;
+
+function notifyWebExtensionsBrowserReady(): void {
+  if (extensionStartupNotified) return;
+  extensionStartupNotified = true;
+  try {
+    const w = window as unknown as {
+      Services?: {
+        obs?: {
+          notifyObservers?: (subject: unknown, topic: string, data?: string) => void;
+        };
+      };
+    };
+    const obs = w.Services?.obs;
+    if (!obs?.notifyObservers) return;
+    // Resolve ExtensionParent.browserPaintedPromise & ExtensionParent.browserStartupPromise
+    // so installed extensions' background scripts / MV3 event pages actually start on APP_STARTUP!
+    window.setTimeout(() => {
+      try {
+        obs.notifyObservers?.(window, 'browser-delayed-startup-finished');
+      } catch (_) {}
+      try {
+        obs.notifyObservers?.(window, 'sessionstore-windows-restored');
+      } catch (_) {}
+    }, 300);
+  } catch (_) {}
+}
 let activePopupCleanup: (() => void) | null = null;
 
 export function closeExtensionPopup(): void {
@@ -3739,6 +4414,7 @@ export function openExtensionPopup(params: {
   screenY: number;
   width?: number;
   height?: number;
+  skipActionTrigger?: boolean;
 }): void {
   closeExtensionPopup();
   ensureGBrowserShim();
@@ -3757,7 +4433,7 @@ export function openExtensionPopup(params: {
 
   // Check if this extension has a live browserAction/action controller in Gecko
   let resolvedPopupUrl = params.url || '';
-  if (ext && targetTab) {
+  if (!params.skipActionTrigger && ext && targetTab) {
     try {
       const apiGlobal = ext.apiManager?.global;
       const actionCtrl =
@@ -3984,7 +4660,8 @@ export function listenFrameEvents(handlers: {
   onNavigated: (payload: { id: string; url: string }) => void;
   onFrameLoaded?: (payload: { id: string; url: string }) => void;
   onTitle: (payload: { id: string; title: string }) => void;
-  onSpawnChild: (payload: { parentId: string; url: string; isPrivate?: boolean }) => void;
+  onSpawnChild: (payload: { parentId: string; url: string; id?: string; isPrivate?: boolean }) => void;
+  onCloseFrame?: (payload: { id: string }) => void;
   onOpenLinkInWorkspace?: (payload: {
     url: string;
     workspaceId?: string;
@@ -4030,7 +4707,14 @@ export function listenFrameEvents(handlers: {
     ['frame-title', (p) => handlers.onTitle(p as { id: string; title: string })],
     [
       'spawn-child-frame',
-      (p) => handlers.onSpawnChild(p as { parentId: string; url: string; isPrivate?: boolean }),
+      (p) =>
+        handlers.onSpawnChild(
+          p as { parentId: string; url: string; id?: string; isPrivate?: boolean }
+        ),
+    ],
+    [
+      'close-frame',
+      (p) => handlers.onCloseFrame?.(p as { id: string }),
     ],
     [
       'open-link-in-workspace',

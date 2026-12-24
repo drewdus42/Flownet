@@ -20,7 +20,7 @@ export function normalizeUserInputToUrl(
 ): string {
   const trimmed = raw.trim();
   if (!trimmed) return 'https://accounts.google.com';
-  if (/^(https?|chrome-extension|extension):\/\//i.test(trimmed)) return trimmed;
+  if (/^(https?|moz-extension|chrome-extension|extension):\/\//i.test(trimmed)) return trimmed;
   if (/^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/.*)?$/i.test(trimmed)) {
     return `http://${trimmed}`;
   }

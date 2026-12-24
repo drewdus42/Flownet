@@ -48,9 +48,13 @@ export class FlownetContentParent extends JSWindowActorParent {
             screenX: message.data?.screenX || 0,
             screenY: message.data?.screenY || 0,
             linkUrl: message.data?.linkUrl || "",
+            linkText: message.data?.linkText || "",
             imageUrl: message.data?.imageUrl || "",
             selectionText: message.data?.selectionText || "",
             isEditable: Boolean(message.data?.isEditable),
+            inFrame: Boolean(message.data?.inFrame),
+            frameUrl: message.data?.frameUrl || "",
+            pageUrl: message.data?.pageUrl || "",
             docLang: message.data?.docLang || "",
           };
           break;

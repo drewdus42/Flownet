@@ -352,11 +352,18 @@ export class FlownetContentChild extends JSWindowActorChild {
     const sel = String(this.contentWindow?.getSelection?.() || "").trim();
     const linkUrl = this.#findLinkHref(event) || "";
     const targetEl = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+    const anchorEl = linkUrl ? targetEl?.closest?.("a[href]") : null;
+    const linkText = anchorEl
+      ? (anchorEl.innerText || anchorEl.textContent || anchorEl.title || "").trim().slice(0, 200)
+      : "";
     const imgEl = targetEl?.closest?.("img[src]");
     const imageUrl = imgEl?.src && /^(http|https|data):/i.test(imgEl.src) ? imgEl.src : "";
     const tag = (targetEl?.tagName || "").toUpperCase();
     const isEditable =
       tag === "INPUT" || tag === "TEXTAREA" || Boolean(targetEl?.isContentEditable);
+    const inFrame = Boolean(this.contentWindow && this.contentWindow !== this.contentWindow.top);
+    const frameUrl = inFrame ? this.contentWindow?.location?.href || "" : "";
+    const pageUrl = this.contentWindow?.top?.location?.href || this.contentWindow?.location?.href || "";
     let docLang = (this.document?.documentElement?.lang || "").trim();
     if (!docLang || docLang.toLowerCase().startsWith("en")) {
       try {
@@ -377,9 +384,13 @@ export class FlownetContentChild extends JSWindowActorChild {
       screenX: event.screenX || 0,
       screenY: event.screenY || 0,
       linkUrl,
+      linkText,
       imageUrl,
       selectionText: sel,
       isEditable,
+      inFrame,
+      frameUrl,
+      pageUrl,
       docLang,
     });
   }
