@@ -3105,7 +3105,11 @@ export async function captureFrameBitmapOnly(
     const prevBmp = frameBitmaps.get(id);
     frameBitmaps.set(id, bitmap);
     if (prevBmp && prevBmp !== bitmap) {
-      try { prevBmp.close(); } catch (_) {}
+      // Defer closing the previous ImageBitmap so any active veil canvas or overview
+      // blit finishes drawing without flashing a transparent frame.
+      window.setTimeout(() => {
+        try { prevBmp.close(); } catch (_) {}
+      }, 1000);
     }
     if (persistToDisk) {
       void persistBitmapToDisk(id, bitmap);
@@ -3168,7 +3172,11 @@ export async function captureFramePreview(id: string): Promise<string | null> {
     const prevBmp = frameBitmaps.get(id);
     frameBitmaps.set(id, bitmap);
     if (prevBmp && prevBmp !== bitmap) {
-      try { prevBmp.close(); } catch (_) {}
+      // Defer closing the previous ImageBitmap so any active veil canvas or overview
+      // blit finishes drawing without flashing a transparent frame.
+      window.setTimeout(() => {
+        try { prevBmp.close(); } catch (_) {}
+      }, 1000);
     }
 
     const maxW = 1280;

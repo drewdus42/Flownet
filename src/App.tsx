@@ -153,6 +153,7 @@ export const App: React.FC = () => {
   const [warmingNodeIds, setWarmingNodeIds] = useState<Record<string, boolean>>({});
   const [bgBootedIds, setBgBootedIds] = useState<Record<string, boolean>>({});
   const [bgWarmingActiveIds, setBgWarmingActiveIds] = useState<Record<string, boolean>>({});
+  const [frameReadyIds, setFrameReadyIds] = useState<Record<string, boolean>>({});
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [selectionBox, setSelectionBox] = useState<{
     x: number;
@@ -958,10 +959,11 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [hydrated, overlayBlocking, activeWorkspace.id, activeWorkspace.nodes.length, drainSnapshotQueue]);
 
-  // Concurrent multi-process background pre-warmer: loads unloaded web frames across
-  // an 8-worker pool without lockstep stalling, waits for real Gecko STATE_STOP document
-  // completion (never premature onLocationChange), captures a crisp 1.0x GPU snapshot,
-  // and immediately freezes each loaded frame in RAM so opening any frame is instant.
+  // Staggered adaptive background pre-warmer:
+  // 1. Prioritizes focused/selected/split frames -> visible viewport frames -> off-screen frames.
+  // 2. Starts gently with 2 workers so cold launch stays responsive, then ramps to 4 after 800ms.
+  // 3. Keeps each frame's cached disk screenshot veiled until real Gecko STATE_STOP completes,
+  //    then captures a fresh 1.0x GPU snapshot and freezes background frames cleanly in RAM.
   useEffect(() => {
     if (!hydrated) return;
     let cancelled = false;
@@ -990,7 +992,7 @@ export const App: React.FC = () => {
       });
 
     void (async () => {
-      await sleep(250);
+      await sleep(320);
       if (cancelled) return;
 
       const cam = cameraRef.current;
@@ -1007,10 +1009,19 @@ export const App: React.FC = () => {
       );
       if (candidates.length === 0) return;
 
-      // Prioritize frames visible inside the current viewport first
+      // Priority buckets: (1) selected/zoomed/split, (2) visible in viewport, (3) off-screen
+      const prioritySet = new Set<string>(focusedNodeIdsRef.current);
+      if (selectedNodeIdRef.current) prioritySet.add(selectedNodeIdRef.current);
+      if (zoomedNodeIdRef.current) prioritySet.add(zoomedNodeIdRef.current);
+
+      const priorityIds: string[] = [];
       const inViewIds: string[] = [];
       const offViewIds: string[] = [];
       for (const n of candidates) {
+        if (prioritySet.has(n.id)) {
+          priorityIds.push(n.id);
+          continue;
+        }
         const visible =
           n.x + n.width >= vLeft &&
           n.x <= vRight &&
@@ -1019,10 +1030,7 @@ export const App: React.FC = () => {
         if (visible) inViewIds.push(n.id);
         else offViewIds.push(n.id);
       }
-      const queue = [...inViewIds, ...offViewIds];
-
-      const CONCURRENCY = 8;
-      const workerCount = Math.min(CONCURRENCY, queue.length);
+      const queue = [...priorityIds, ...inViewIds, ...offViewIds];
 
       const runWorker = async () => {
         while (!cancelled && queue.length > 0) {
@@ -1044,8 +1052,8 @@ export const App: React.FC = () => {
           await loadPromise;
           if (cancelled) break;
 
-          // Allow SPA hydration, webfonts, and WebRender first paint to settle
-          await sleep(450);
+          // Allow SPA hydration, webfonts, and WebRender first paint to settle BEFORE snapshot & unveil
+          await sleep(380);
           if (cancelled) break;
           await waitUntilCameraIdle();
           if (cancelled) break;
@@ -1056,6 +1064,15 @@ export const App: React.FC = () => {
           const node = activeNodesRef.current.find((n) => n.id === id);
           const persist = !curWs?.isPrivate && !node?.isPrivate;
           const ok = await captureFrameBitmapOnly(id, persist);
+          if (ok) {
+            setSnapshotVersion((v) => v + 1);
+            // Let CanvasOverviewLayer paint the fresh bitmap across 2 frames before dropping bg-warming
+            await new Promise<void>((resolve) =>
+              window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+            );
+          }
+
+          setFrameReadyIds((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
 
           // Immediately freeze the fully loaded frame in RAM (docShellIsActive = false)
           bgWarmActiveSetRef.current.delete(id);
@@ -1066,13 +1083,21 @@ export const App: React.FC = () => {
             delete next[id];
             return next;
           });
-          if (ok) {
-            setSnapshotVersion((v) => v + 1);
-          }
         }
       };
 
-      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+      const initialWorkers = Math.min(2, queue.length);
+      const extraWorkers = Math.max(0, Math.min(4, queue.length) - initialWorkers);
+      const tasks: Promise<void>[] = Array.from({ length: initialWorkers }, () => runWorker());
+      if (extraWorkers > 0) {
+        tasks.push(
+          sleep(850).then(async () => {
+            if (cancelled || queue.length === 0) return;
+            await Promise.all(Array.from({ length: extraWorkers }, () => runWorker()));
+          })
+        );
+      }
+      await Promise.all(tasks);
     })();
 
     return () => {
@@ -1984,6 +2009,15 @@ export const App: React.FC = () => {
       onFrameLoaded: ({ id }) => {
         const bgWaiter = bgWarmWaitersRef.current.get(id);
         if (bgWaiter) bgWaiter();
+        // Mark live frame ready (after brief WebRender settle) so any startup screenshot veil crossfades smoothly
+        window.setTimeout(() => {
+          setFrameReadyIds((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+        }, 200);
+        // Refresh cached disk thumbnail quietly while idle so next launch starts with fresh imagery (0 exit cost)
+        const node = activeNodesRef.current.find((n) => n.id === id);
+        if (node && node.kind !== 'image') {
+          queueSnapshot(id, 3500);
+        }
       },
       onTitle: ({ id, title }) => {
         setState((prev) => ({
@@ -4596,6 +4630,7 @@ export const App: React.FC = () => {
                             isPaused={shouldPause && !isBgWarming}
                             canvasComposited={isCanvasComposited}
                             isBgWarming={isBgWarming}
+                            isFrameReady={Boolean(frameReadyIds[node.id])}
                             deferMount={shouldPause && !bgBootedIds[node.id]}
                             isHidden={hiddenByFocus}
                             isSelected={isNodeSelected}

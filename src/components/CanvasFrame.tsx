@@ -51,6 +51,7 @@ interface CanvasFrameProps {
   isPaused?: boolean;
   canvasComposited?: boolean;
   isBgWarming?: boolean;
+  isFrameReady?: boolean;
   deferMount?: boolean;
   hasBitmap?: boolean;
   snapshot?: string;
@@ -117,6 +118,7 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   isPaused = false,
   canvasComposited = false,
   isBgWarming = false,
+  isFrameReady = false,
   deferMount = false,
   hasBitmap = false,
   snapshot,
@@ -159,9 +161,21 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   const [editingUrl, setEditingUrl] = useState(false);
   const [browserMounted, setBrowserMounted] = useState(!deferMount);
   const mountedAtRef = useRef<number>(deferMount ? 0 : performance.now());
-  const [veilVisible, setVeilVisible] = useState(false);
+  const hasSnapshotAtMount = Boolean(hasBitmap || snapshot);
+  const [veilVisible, setVeilVisible] = useState(node.kind !== 'image' && hasSnapshotAtMount && !isFrameReady);
+  const [veilFading, setVeilFading] = useState(false);
+  // Lock veil rendering mode ('bitmap' vs 'snapshot') while visible so swapping source
+  // mid-fade never unmounts <img> and mounts a blank <canvas>.
+  const [veilMode, setVeilMode] = useState<'bitmap' | 'snapshot' | null>(() =>
+    hasBitmap ? 'bitmap' : snapshot ? 'snapshot' : null
+  );
+  const veilSnapshotUrlRef = useRef<string | undefined>(snapshot);
   const veilTimerRef = useRef<number | null>(null);
+  const veilFadeTimerRef = useRef<number | null>(null);
+  const veilSafetyTimerRef = useRef<number | null>(null);
+  const veilRafRef = useRef<number | null>(null);
   const veilCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const veilDrawnRef = useRef(false);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -221,36 +235,88 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
     setFrameActive(node.id, isActive, false);
   }, [node.id, isImageFrame, browserMounted, isActive]);
 
-  // Anti-flash veil: keep crisp 1x GPU bitmap visible briefly while Gecko composites the unfrozen layer
-  // (~80ms for pre-warmed frozen frames already in RAM; ~650ms only if cold-booting on demand)
+  // Load-gated anti-flash crossfade veil:
+  // - While paused, bg-warming (even when canvasComposited), or cold-loading with a cached screenshot,
+  //   keep the frozen screenshot at opacity 1 covering the live <xul:browser>.
+  // - Once Gecko completes STATE_STOP & WebRender snapshot (`isFrameReady`), wait 1 animation frame
+  //   and smoothly crossfade out over 320ms without swapping the underlying DOM node or redrawing it.
   useEffect(() => {
     if (isImageFrame) return;
-    if (veilTimerRef.current !== null) {
-      window.clearTimeout(veilTimerRef.current);
-      veilTimerRef.current = null;
-    }
-    if (isPaused && (hasBitmap || snapshot)) {
-      setVeilVisible(true);
-    } else if (veilVisible) {
-      const isAlreadyWarm =
-        browserMounted && mountedAtRef.current > 0 && performance.now() - mountedAtRef.current > 1000;
-      const revealMs = isAlreadyWarm ? 80 : 650;
-      veilTimerRef.current = window.setTimeout(() => {
-        veilTimerRef.current = null;
-        setVeilVisible(false);
-      }, revealMs);
-    }
-    return () => {
+    const clearVeilTimers = () => {
       if (veilTimerRef.current !== null) {
         window.clearTimeout(veilTimerRef.current);
         veilTimerRef.current = null;
       }
+      if (veilFadeTimerRef.current !== null) {
+        window.clearTimeout(veilFadeTimerRef.current);
+        veilFadeTimerRef.current = null;
+      }
+      if (veilSafetyTimerRef.current !== null) {
+        window.clearTimeout(veilSafetyTimerRef.current);
+        veilSafetyTimerRef.current = null;
+      }
+      if (veilRafRef.current !== null) {
+        window.cancelAnimationFrame(veilRafRef.current);
+        veilRafRef.current = null;
+      }
     };
-  }, [isImageFrame, isPaused, hasBitmap, snapshot, veilVisible, browserMounted]);
+    clearVeilTimers();
 
-  // Blit GPU ImageBitmap onto the temporary anti-flash wake-up veil canvas synchronously before paint
+    const hasSnap = Boolean(hasBitmap || snapshot);
+    const armVeil = () => {
+      if (!veilVisible) {
+        veilDrawnRef.current = false;
+        veilSnapshotUrlRef.current = snapshot;
+        setVeilMode(hasBitmap ? 'bitmap' : 'snapshot');
+      }
+      setVeilFading(false);
+      setVeilVisible(true);
+    };
+    const startCrossfade = (delayMs: number) => {
+      veilTimerRef.current = window.setTimeout(() => {
+        veilTimerRef.current = null;
+        // Double-RAF guarantees browser layer & transition starting state are both committed
+        veilRafRef.current = window.requestAnimationFrame(() => {
+          veilRafRef.current = window.requestAnimationFrame(() => {
+            veilRafRef.current = null;
+            setVeilFading(true);
+            veilFadeTimerRef.current = window.setTimeout(() => {
+              veilFadeTimerRef.current = null;
+              setVeilVisible(false);
+              setVeilFading(false);
+              veilDrawnRef.current = false;
+            }, 350);
+          });
+        });
+      }, delayMs);
+    };
+
+    if ((isPaused || isBgWarming) && hasSnap) {
+      armVeil();
+    } else if (!isFrameReady && hasSnap && !veilVisible && browserMounted && !canvasComposited) {
+      armVeil();
+    } else if (veilVisible) {
+      if (isFrameReady && !isBgWarming) {
+        const isAlreadyWarm =
+          browserMounted && mountedAtRef.current > 0 && performance.now() - mountedAtRef.current > 1000;
+        startCrossfade(isAlreadyWarm ? 60 : 120);
+      } else if (browserMounted && !isBgWarming) {
+        const waitMs = 5200;
+        veilSafetyTimerRef.current = window.setTimeout(() => {
+          veilSafetyTimerRef.current = null;
+          startCrossfade(0);
+        }, waitMs);
+      }
+    }
+
+    return clearVeilTimers;
+  }, [isImageFrame, isPaused, isFrameReady, isBgWarming, hasBitmap, snapshot, veilVisible, browserMounted, canvasComposited]);
+
+  // Blit GPU ImageBitmap onto the temporary anti-flash veil canvas ONCE when the veil activates
+  // (never redraw mid-fade so the frozen image cannot jump or flash transparent).
   useLayoutEffect(() => {
-    if (!veilVisible || canvasComposited || preview) return;
+    if (!veilVisible || veilMode !== 'bitmap' || veilDrawnRef.current || preview) return;
+    if (canvasComposited && !isBgWarming) return;
     const c = veilCanvasRef.current;
     const bmp = getFrameBitmap(node.id);
     if (!c || !bmp || bmp.width <= 0 || bmp.height <= 0) return;
@@ -261,8 +327,9 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
     const ctx = c.getContext('2d');
     if (ctx) {
       ctx.drawImage(bmp, 0, 0);
+      veilDrawnRef.current = true;
     }
-  }, [veilVisible, canvasComposited, preview, node.id, hasBitmap]);
+  }, [veilVisible, veilMode, canvasComposited, isBgWarming, preview, node.id, hasBitmap]);
 
   useEffect(() => {
     if (!editingUrl) setUrlDraft(node.url);
@@ -640,7 +707,14 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
           </button>
         </div>
       ) : (
-      <div className="frame-header" onPointerDown={handleHeaderPointerDown}>
+      <div
+        className={`frame-header ${
+          !isImageFrame && (isBgWarming || (browserMounted && !isFrameReady && veilVisible))
+            ? 'frame-loading'
+            : ''
+        }`}
+        onPointerDown={handleHeaderPointerDown}
+      >
         <div className="frame-nav-btns">
           <button
             className="frame-btn"
@@ -844,14 +918,18 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
             draggable={false}
           />
         )}
-        {!canvasComposited && !preview && veilVisible && hasBitmap && (
-          <canvas ref={veilCanvasRef} className="frame-preview-img" aria-hidden="true" />
+        {(!canvasComposited || isBgWarming) && !preview && veilVisible && veilMode === 'bitmap' && (
+          <canvas
+            ref={veilCanvasRef}
+            className={`frame-preview-img ${veilFading ? 'veil-fading' : ''}`}
+            aria-hidden="true"
+          />
         )}
-        {!canvasComposited && !preview && veilVisible && !hasBitmap && snapshot && (
+        {(!canvasComposited || isBgWarming) && !preview && veilVisible && veilMode === 'snapshot' && (veilSnapshotUrlRef.current || snapshot) && (
           <img
-            src={snapshot}
+            src={veilSnapshotUrlRef.current || snapshot}
             alt=""
-            className="frame-preview-img"
+            className={`frame-preview-img ${veilFading ? 'veil-fading' : ''}`}
             decoding="async"
             draggable={false}
           />
@@ -957,6 +1035,8 @@ export const CanvasFrame: React.FC<CanvasFrameProps> = React.memo(({
   prev.isActive === next.isActive &&
   prev.isPaused === next.isPaused &&
   prev.canvasComposited === next.canvasComposited &&
+  prev.isBgWarming === next.isBgWarming &&
+  prev.isFrameReady === next.isFrameReady &&
   prev.deferMount === next.deferMount &&
   prev.hasBitmap === next.hasBitmap &&
   prev.isHidden === next.isHidden &&
