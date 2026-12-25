@@ -2,6 +2,22 @@ export class FlownetContentChild extends JSWindowActorChild {
   #rockerTriggered = false;
   #lastCtrlZoomAt = 0;
   #lastMiddleSpawnAt = 0;
+  #mmbDown = null;
+  #lastCanvasZoomAt = 0;
+  #lastAutoScrollToggleAt = 0;
+  #autoScroll = null;
+  #timerMod = null;
+  #getTimers() {
+    if (!this.#timerMod) {
+      this.#timerMod = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    }
+    return this.#timerMod;
+  }
+  #autoScrollMoveListener = (event) => {
+    if (!this.#autoScroll) return;
+    this.#autoScroll.curX = event.screenX;
+    this.#autoScroll.curY = event.screenY;
+  };
   #autofillHost = null;
   #autofillAnchor = null;
   #lastDetectedKey = "";
@@ -48,6 +64,10 @@ export class FlownetContentChild extends JSWindowActorChild {
         this.#onMouseDown(event);
         break;
       case "mouseup":
+        this.#onMouseUp(event);
+        break;
+      case "wheel":
+        this.#onWheel(event);
         break;
       case "contextmenu":
         this.#onContextMenu(event);
@@ -62,6 +82,8 @@ export class FlownetContentChild extends JSWindowActorChild {
         break;
       case "blur":
         this.#backtickHeld = false;
+        this.#mmbDown = null;
+        this.#stopAutoScroll();
         break;
       case "submit":
         this.#onSubmit(event);
@@ -145,6 +167,11 @@ export class FlownetContentChild extends JSWindowActorChild {
       this.#fillCredentials(message.data?.username || "", message.data?.password || "", null);
     } else if (message.name === "Flownet:SetFrozen") {
       this.#applyFrozen(Boolean(message.data?.frozen));
+    } else if (message.name === "Flownet:CancelMmb") {
+      this.#lastCanvasZoomAt = Date.now();
+      if (this.#mmbDown) {
+        this.#mmbDown.scrolled = true;
+      }
     } else if (message.name === "Flownet:GetMusicState") {
       return this.#getMusicState();
     } else if (message.name === "Flownet:MusicControl") {
@@ -276,9 +303,227 @@ export class FlownetContentChild extends JSWindowActorChild {
     this.#emitSpawnChild(href);
   }
 
+  #findScrollableTarget(startEl) {
+    try {
+      const win = this.contentWindow;
+      const doc = this.document;
+      if (!win || !doc) return null;
+      let el = startEl?.nodeType === 1 ? startEl : startEl?.parentElement;
+      while (el && el !== doc.body && el !== doc.documentElement) {
+        const cs = win.getComputedStyle(el);
+        const canY =
+          (cs.overflowY === "auto" || cs.overflowY === "scroll" || cs.overflowY === "overlay") &&
+          el.scrollHeight > el.clientHeight + 2;
+        const canX =
+          (cs.overflowX === "auto" || cs.overflowX === "scroll" || cs.overflowX === "overlay") &&
+          el.scrollWidth > el.clientWidth + 2;
+        if (canY || canX) {
+          return { el, canX, canY };
+        }
+        el = el.parentElement;
+      }
+      return { el: null, canX: true, canY: true };
+    } catch (_) {
+      return { el: null, canX: true, canY: true };
+    }
+  }
+
+  #stopAutoScroll() {
+    const state = this.#autoScroll;
+    this.#autoScroll = null;
+    if (state) {
+      try {
+        if (state.timerId !== null) {
+          this.#getTimers().clearInterval(state.timerId);
+        }
+      } catch (_) {}
+      try {
+        this.contentWindow?.removeEventListener?.("mousemove", this.#autoScrollMoveListener, true);
+      } catch (_) {}
+      try {
+        state.indicator?.remove?.();
+      } catch (_) {}
+    }
+    try {
+      const orphans = this.document?.querySelectorAll?.('[data-flownet-autoscroll="1"]');
+      if (orphans) {
+        for (const el of orphans) {
+          try { el.remove(); } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
+  #startAutoScroll(event) {
+    this.#stopAutoScroll();
+    const win = this.contentWindow;
+    const doc = this.document;
+    if (!win || !doc?.documentElement) return;
+    const target = this.#findScrollableTarget(event.target);
+
+    const state = {
+      originX: event.screenX || 0,
+      originY: event.screenY || 0,
+      curX: event.screenX || 0,
+      curY: event.screenY || 0,
+      lastTime: Date.now(),
+      target,
+      indicator: null,
+      timerId: null,
+    };
+    this.#autoScroll = state;
+
+    try {
+      const indicator = doc.createElement("div");
+      indicator.setAttribute("data-flownet-autoscroll", "1");
+      indicator.style.cssText =
+        `position:fixed;left:${(event.clientX || 0) - 15}px;top:${(event.clientY || 0) - 15}px;` +
+        "width:30px;height:30px;border-radius:50%;pointer-events:none;z-index:2147483647;" +
+        "background:rgba(20,22,34,0.88);border:1.5px solid rgba(255,255,255,0.65);" +
+        "box-shadow:0 4px 14px rgba(0,0,0,0.45);display:flex;align-items:center;" +
+        "justify-content:center;";
+      const SVG_NS = "http://www.w3.org/2000/svg";
+      const svg = doc.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("width", "16");
+      svg.setAttribute("height", "16");
+      svg.setAttribute("viewBox", "0 0 16 16");
+      svg.setAttribute("fill", "none");
+      const up = doc.createElementNS(SVG_NS, "path");
+      up.setAttribute("d", "M8 2L10.5 5H5.5L8 2Z");
+      up.setAttribute("fill", "white");
+      up.setAttribute("opacity", "0.9");
+      const dn = doc.createElementNS(SVG_NS, "path");
+      dn.setAttribute("d", "M8 14L10.5 11H5.5L8 14Z");
+      dn.setAttribute("fill", "white");
+      dn.setAttribute("opacity", "0.9");
+      const dot = doc.createElementNS(SVG_NS, "circle");
+      dot.setAttribute("cx", "8");
+      dot.setAttribute("cy", "8");
+      dot.setAttribute("r", "1.6");
+      dot.setAttribute("fill", "white");
+      svg.appendChild(up);
+      svg.appendChild(dn);
+      svg.appendChild(dot);
+      indicator.appendChild(svg);
+      doc.documentElement.appendChild(indicator);
+      state.indicator = indicator;
+    } catch (_) {}
+
+    try {
+      win.addEventListener("mousemove", this.#autoScrollMoveListener, true);
+    } catch (_) {}
+
+    const tick = () => {
+      if (this.#autoScroll !== state) return;
+      const now = Date.now();
+      const dt = Math.min(0.05, Math.max(0.004, (now - state.lastTime) / 1000));
+      state.lastTime = now;
+      const rawDx = state.curX - state.originX;
+      const rawDy = state.curY - state.originY;
+      const deadZone = 10;
+      const computeSpeed = (d) => {
+        const ad = Math.abs(d);
+        if (ad <= deadZone) return 0;
+        const n = ad - deadZone;
+        return Math.sign(d) * Math.min(3600, n * 6.5 + (n * n) * 0.08);
+      };
+      const vx = state.target?.canX ? computeSpeed(rawDx) : 0;
+      const vy = state.target?.canY ? computeSpeed(rawDy) : 0;
+      if (vx !== 0 || vy !== 0) {
+        const sx = vx * dt;
+        const sy = vy * dt;
+        try {
+          if (state.target?.el) {
+            state.target.el.scrollLeft += sx;
+            state.target.el.scrollTop += sy;
+          } else {
+            win.scrollBy({ left: sx, top: sy, behavior: "instant" });
+          }
+        } catch (_) {}
+      }
+    };
+    try {
+      state.timerId = this.#getTimers().setInterval(tick, 16);
+    } catch (_) {}
+  }
+
+  #onWheel(event) {
+    if (this.#autoScroll) {
+      this.#stopAutoScroll();
+      return;
+    }
+    if (this.#mmbDown || (event.buttons & 4) !== 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.#lastCanvasZoomAt = Date.now();
+      const firstScroll = Boolean(this.#mmbDown && !this.#mmbDown.scrolled);
+      if (this.#mmbDown) {
+        this.#mmbDown.scrolled = true;
+      }
+      this.sendAsyncMessage("Flownet:CanvasZoom", {
+        deltaY: event.deltaY || 0,
+        deltaMode: event.deltaMode || 0,
+        screenX: event.screenX || 0,
+        screenY: event.screenY || 0,
+        firstScroll,
+      });
+    }
+  }
+
+  #onMouseUp(event) {
+    if (event.button !== 1) return;
+    const mmb = this.#mmbDown;
+    this.#mmbDown = null;
+    if (!mmb) return;
+    const now = Date.now();
+    // Never toggle autoscroll after MMB+scroll zoom (including cross-iframe scrolls),
+    // long holds, or cursor movement/drags.
+    if (mmb.scrolled) return;
+    if (now - this.#lastCanvasZoomAt < 600) return;
+    if (mmb.downAt && now - mmb.downAt > 450) return;
+    const dist = Math.hypot(
+      (event.screenX || 0) - mmb.screenX,
+      (event.screenY || 0) - mmb.screenY
+    );
+    if (dist > 10) return;
+
+    if (now - this.#lastAutoScrollToggleAt < 180) return;
+    this.#lastAutoScrollToggleAt = now;
+
+    if (mmb.wasAutoScrolling) {
+      // Already dismissed on mousedown — don't immediately re-enable on the same click release
+      return;
+    }
+    if (this.#autoScroll) {
+      this.#stopAutoScroll();
+    } else {
+      event.preventDefault();
+      event.stopPropagation();
+      this.#startAutoScroll(event);
+    }
+  }
+
   #onMouseDown(event) {
     this.sendAsyncMessage("Flownet:DismissContextMenu", {});
     this.sendAsyncMessage("Flownet:FrameFocused", {});
+
+    // Dismiss active autoscroll on any mouse press (remember if MMB so release won't re-toggle it on)
+    const wasAutoScrolling = Boolean(this.#autoScroll);
+    if (wasAutoScrolling) {
+      this.#stopAutoScroll();
+      if (event.button === 1) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.#mmbDown = {
+          screenX: event.screenX || 0,
+          screenY: event.screenY || 0,
+          downAt: Date.now(),
+          scrolled: false,
+          wasAutoScrolling: true,
+        };
+        return;
+      }
+    }
 
     // Dismiss autofill popup if clicking outside both popup and its anchor input
     if (this.#autofillHost) {
@@ -302,15 +547,27 @@ export class FlownetContentChild extends JSWindowActorChild {
       return;
     }
 
-    // Middle-click on a link: open in new branched frame immediately & block autoscroll
+    // Middle-click on a link: open in new branched frame immediately;
+    // otherwise capture MMB press so release toggles autoscroll (with debounce)
+    // and holding MMB + scrolling zooms the canvas.
     if (event.button === 1) {
       const href = this.#findLinkHref(event);
       if (href) {
         event.preventDefault();
         event.stopPropagation();
+        this.#mmbDown = null;
         this.#emitSpawnChild(href);
         return;
       }
+      event.preventDefault();
+      this.#mmbDown = {
+        screenX: event.screenX || 0,
+        screenY: event.screenY || 0,
+        downAt: Date.now(),
+        scrolled: false,
+        wasAutoScrolling: false,
+      };
+      return;
     }
 
     if (event.button === 2) {
@@ -396,6 +653,12 @@ export class FlownetContentChild extends JSWindowActorChild {
   }
 
   #onKeyDown(event) {
+    if (event.key === "Escape" && this.#autoScroll) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.#stopAutoScroll();
+      return;
+    }
     if (event.key === "Escape" && this.#autofillHost) {
       this.#removeAutofillPopup();
     }
@@ -469,16 +732,16 @@ export class FlownetContentChild extends JSWindowActorChild {
     }
 
     if (
-      event.shiftKey &&
+      event.altKey &&
       !event.ctrlKey &&
-      !event.altKey &&
+      !event.shiftKey &&
       !event.metaKey &&
       !isEditable &&
       event.key.toLowerCase() === "f"
     ) {
       event.preventDefault();
       event.stopPropagation();
-      this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "shift-f" });
+      this.sendAsyncMessage("Flownet:Shortcut", { shortcut: "alt-f" });
       return;
     }
 

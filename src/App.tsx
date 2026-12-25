@@ -65,6 +65,7 @@ import {
   removeNodesFromSplitGroups,
   upsertSplitGroup,
 } from './utils/splitGroups';
+import { startStreamDeckBridge, StreamDeckStateSnapshot } from './utils/streamDeckBridge';
 import {
   clampZoom,
   computeChildSpawnPosition,
@@ -193,6 +194,27 @@ export const App: React.FC = () => {
   const lastFourFingerAtRef = useRef<number>(0);
   const [carouselOpen, setCarouselOpen] = useState(false);
   const [canvasSwitcherOpen, setCanvasSwitcherOpen] = useState(false);
+  const [tabDialNav, setTabDialNav] = useState<{ seq: number; index: number } | null>(null);
+  const [canvasDialNav, setCanvasDialNav] = useState<{ seq: number; index: number } | null>(null);
+  const carouselOpenRef = useRef(false);
+  const canvasSwitcherOpenRef = useRef(false);
+  carouselOpenRef.current = carouselOpen;
+  canvasSwitcherOpenRef.current = canvasSwitcherOpen;
+  const openCarouselRef = useRef<() => Promise<void>>(async () => {});
+  const tabDialStateRef = useRef<{
+    active: boolean;
+    index: number;
+    seq: number;
+    nodeId: string | null;
+    timer: number | null;
+  }>({ active: false, index: 0, seq: 0, nodeId: null, timer: null });
+  const canvasDialStateRef = useRef<{
+    active: boolean;
+    index: number;
+    seq: number;
+    wsId: string | null;
+    timer: number | null;
+  }>({ active: false, index: 0, seq: 0, wsId: null, timer: null });
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const walkthroughAutoShownRef = useRef(false);
   const backtickHeldRef = useRef(false);
@@ -389,6 +411,16 @@ export const App: React.FC = () => {
   const deleteFramesRef = useRef<(nodeIds: string[]) => void>(() => {});
   const cameraTweenRef = useRef<number | null>(null);
   const zoomFitToggleRef = useRef<(node: CanvasFrameNode) => void>(() => {});
+  const enterFocusForNodeRef = useRef<(nodeId: string) => void>(() => {});
+  const handleFitViewRef = useRef<() => void>(() => {});
+  const canvasZoomAtPointRef = useRef<(px: number, py: number, deltaY: number, deltaMode: number) => void>(() => {});
+  const mmbZoomAnchorRef = useRef<{
+    px: number;
+    py: number;
+    screenX: number;
+    screenY: number;
+    ts: number;
+  } | null>(null);
   const frameShortcutRef = useRef<(id: string, shortcut: string) => void>(() => {});
   const lastChildSpawnRef = useRef<{ url: string; ts: number }>({ url: '', ts: 0 });
   const extToastTimerRef = useRef<number | null>(null);
@@ -638,6 +670,11 @@ export const App: React.FC = () => {
                 }
               }
             }
+            if (!parsed.hotkeysMigratedV8) {
+              if (mergedHotkeys['toggle-focus'] === 'Shift+F') {
+                mergedHotkeys['toggle-focus'] = DEFAULT_HOTKEYS['toggle-focus'];
+              }
+            }
             setState({
               ...base,
               ...parsed,
@@ -649,6 +686,7 @@ export const App: React.FC = () => {
               hotkeysMigratedV5: true,
               hotkeysMigratedV6: true,
               hotkeysMigratedV7: true,
+              hotkeysMigratedV8: true,
               bookmarks: parsed.bookmarks || base.bookmarks,
               bookmarkFolders:
                 parsed.bookmarkFolders && parsed.bookmarkFolders.length > 0
@@ -1149,6 +1187,7 @@ export const App: React.FC = () => {
     }
     setCarouselOpen(true);
   }, [focusedNodeIds]);
+  openCarouselRef.current = openCarouselWithFreshPreviews;
 
   const updateActiveWorkspace = useCallback((updater: (ws: Workspace) => Workspace) => {
     setState((prev) => ({
@@ -2151,6 +2190,33 @@ export const App: React.FC = () => {
           setGlobalPageZoom(next);
           return { ...prev, globalPageZoom: next };
         });
+      },
+      onCanvasZoom: ({ deltaY, deltaMode, screenX, screenY }) => {
+        const el = viewportRef.current;
+        if (!el || isInFocusModeRef.current || wheelModalBlockingRef.current) return;
+        const now = performance.now();
+        const prevAnchor = mmbZoomAnchorRef.current;
+        const movedDist = prevAnchor
+          ? Math.hypot(screenX - prevAnchor.screenX, screenY - prevAnchor.screenY)
+          : Infinity;
+        let px: number;
+        let py: number;
+        // Lock the zoom anchor during a continuous MMB+scroll burst so stale cross-process
+        // screen coordinates from scaling <xul:browser> frames never wobble the canvas.
+        if (prevAnchor && now - prevAnchor.ts < 280 && movedDist < 12) {
+          px = prevAnchor.px;
+          py = prevAnchor.py;
+          prevAnchor.ts = now;
+        } else {
+          const rect = el.getBoundingClientRect();
+          const win = window as unknown as { mozInnerScreenX?: number; mozInnerScreenY?: number };
+          const winScreenX = typeof win.mozInnerScreenX === 'number' ? win.mozInnerScreenX : window.screenX;
+          const winScreenY = typeof win.mozInnerScreenY === 'number' ? win.mozInnerScreenY : window.screenY;
+          px = screenX - winScreenX - rect.left;
+          py = screenY - winScreenY - rect.top;
+          mmbZoomAnchorRef.current = { px, py, screenX, screenY, ts: now };
+        }
+        canvasZoomAtPointRef.current(px, py, deltaY, deltaMode);
       },
       onExtensionInstallStatus: (payload) => {
         setExtToast(payload);
@@ -3179,6 +3245,8 @@ export const App: React.FC = () => {
     },
     [activeWorkspace.savedSplitNodeIds, activeWorkspace.savedSplitGroups, activeWorkspace.nodes]
   );
+  enterFocusForNodeRef.current = enterFocusForNode;
+  handleFitViewRef.current = handleFitView;
 
   frameShortcutRef.current = (id: string, shortcut: string) => {
     if (shortcut === 'ctrl-tab') {
@@ -3197,7 +3265,7 @@ export const App: React.FC = () => {
           prev && prev.nodeId === targetId ? null : { nodeId: targetId, query: '' }
         );
       }
-    } else if (shortcut === 'shift-f') {
+    } else if (shortcut === 'alt-f' || shortcut === 'shift-f') {
       if (isInFocusMode) setFocusedNodeIds([]);
       else enterFocusForNode(id);
     } else if (shortcut === 'ctrl-shift-space' || shortcut === 'shift-s') {
@@ -3309,6 +3377,396 @@ export const App: React.FC = () => {
     },
     [updateActiveWorkspace]
   );
+
+  // Localhost HTTP bridge (127.0.0.1:47821) for the Flownet Stream Deck plugin
+  useEffect(() => {
+    const buildSnapshot = (override?: {
+      workspaceId?: string;
+      tabId?: string | null;
+      inFocusMode?: boolean;
+      inSplitView?: boolean;
+      playingToggle?: boolean;
+    }): StreamDeckStateSnapshot => {
+      const curState = stateRef.current;
+      const workspaces = curState.workspaces || [];
+      const wsId = override?.workspaceId ?? curState.activeWorkspaceId;
+      const wsIdx = Math.max(
+        0,
+        workspaces.findIndex((w) => w.id === wsId)
+      );
+      const ws = workspaces[wsIdx] || workspaces[0];
+      const themeInfo = ws ? resolveWorkspaceTheme(ws) : { accent: '#818cf8' };
+
+      const webNodes = (ws?.nodes || []).filter((n) => n.kind !== 'image');
+      const curFocused = focusedNodeIdsRef.current;
+      const inFocusMode =
+        override?.inFocusMode !== undefined ? override.inFocusMode : curFocused.length > 0;
+      const inSplitView =
+        override?.inSplitView !== undefined ? override.inSplitView : curFocused.length >= 2;
+      const tabPool = inSplitView
+        ? curFocused
+            .map((fid) => webNodes.find((n) => n.id === fid))
+            .filter((n): n is CanvasFrameNode => Boolean(n))
+        : webNodes;
+      const activeTabId =
+        override?.tabId !== undefined
+          ? override.tabId
+          : selectedNodeIdRef.current || curFocused[0] || tabPool[0]?.id || null;
+      const tabIdx = Math.max(
+        0,
+        tabPool.findIndex((n) => n.id === activeTabId)
+      );
+      const activeTab = tabPool[tabIdx] || null;
+
+      const mwState = musicWidgetRef.current?.getState();
+      const nextVol = mwState ? mwState.volume : Math.round((curState.musicVolume ?? 0.8) * 100);
+      const nextMuted = Boolean(mwState ? mwState.muted : curState.musicMuted);
+      const nextPlaying = override?.playingToggle
+        ? !mwState?.playing
+        : Boolean(mwState?.playing);
+
+      return {
+        connected: true,
+        workspace: {
+          id: ws?.id || '',
+          name: ws?.name || 'Canvas',
+          icon: ws?.icon || '🧭',
+          index: workspaces.length > 0 ? wsIdx : 0,
+          count: workspaces.length,
+          accent: themeInfo.accent,
+        },
+        tab: {
+          inFocusMode,
+          inSplitView,
+          id: activeTab?.id || null,
+          title: activeTab?.title || (activeTab ? getDisplayHost(activeTab.url) : 'No tabs'),
+          host: activeTab ? getDisplayHost(activeTab.url) : '',
+          index: tabPool.length > 0 ? tabIdx : 0,
+          count: tabPool.length,
+        },
+        music: {
+          enabled: !curState.hideMusicWidget,
+          service: mwState?.service || curState.musicService || null,
+          playing: nextPlaying,
+          hasTrack: Boolean(mwState?.hasTrack),
+          title: mwState?.title || '',
+          artist: mwState?.artist || '',
+          artwork: mwState?.artwork || '',
+          volume: nextVol,
+          muted: nextMuted,
+          currentTime: Number(mwState?.currentTime || 0),
+          duration: Number(mwState?.duration || 0),
+        },
+      };
+    };
+
+    const clearCanvasDialTimer = () => {
+      if (canvasDialStateRef.current.timer !== null) {
+        window.clearTimeout(canvasDialStateRef.current.timer);
+        canvasDialStateRef.current.timer = null;
+      }
+    };
+    const clearTabDialTimer = () => {
+      if (tabDialStateRef.current.timer !== null) {
+        window.clearTimeout(tabDialStateRef.current.timer);
+        tabDialStateRef.current.timer = null;
+      }
+    };
+
+    return startStreamDeckBridge({
+      getState: () => buildSnapshot(),
+      handleAction: ({ cmd, delta }) => {
+        const curState = stateRef.current;
+        const workspaces = curState.workspaces || [];
+
+        if (cmd === 'canvas-step' || cmd === 'canvas-next' || cmd === 'canvas-prev') {
+          if (workspaces.length === 0) return buildSnapshot();
+          const step = cmd === 'canvas-prev' ? -1 : cmd === 'canvas-next' ? 1 : delta || 1;
+          const ds = canvasDialStateRef.current;
+          const baseIdx =
+            canvasSwitcherOpenRef.current && ds.active
+              ? ds.index
+              : Math.max(
+                  0,
+                  workspaces.findIndex((w) => w.id === curState.activeWorkspaceId)
+                );
+          const nextIdx = (((baseIdx + step) % workspaces.length) + workspaces.length) % workspaces.length;
+          const targetWs = workspaces[nextIdx];
+          if (!canvasSwitcherOpenRef.current) {
+            setCarouselOpen(false);
+            setCanvasSwitcherOpen(true);
+          }
+          ds.active = true;
+          ds.index = nextIdx;
+          ds.seq += 1;
+          ds.wsId = targetWs?.id || null;
+          setCanvasDialNav({ seq: ds.seq, index: nextIdx });
+          clearCanvasDialTimer();
+          ds.timer = window.setTimeout(() => {
+            ds.active = false;
+            ds.timer = null;
+            setCanvasSwitcherOpen(false);
+          }, 2000);
+          return buildSnapshot({ workspaceId: targetWs?.id });
+        }
+
+        if (cmd === 'canvas-confirm') {
+          const ds = canvasDialStateRef.current;
+          clearCanvasDialTimer();
+          if (canvasSwitcherOpenRef.current && ds.active && ds.wsId) {
+            const targetId = ds.wsId;
+            ds.active = false;
+            setCanvasSwitcherOpen(false);
+            setSelectedNodeId(null);
+            setSelectedNodeIds([]);
+            setZoomedNodeId(null);
+            setFocusedNodeIds([]);
+            setState((prev) => ({ ...prev, activeWorkspaceId: targetId }));
+            return buildSnapshot({
+              workspaceId: targetId,
+              inFocusMode: false,
+              inSplitView: false,
+              tabId: null,
+            });
+          }
+          ds.active = false;
+          setCanvasSwitcherOpen((v) => !v);
+          return buildSnapshot();
+        }
+
+        if (cmd === 'canvas-switch-prev' || cmd === 'canvas-switch-next') {
+          if (workspaces.length <= 1) return buildSnapshot();
+          clearCanvasDialTimer();
+          canvasDialStateRef.current.active = false;
+          setCanvasSwitcherOpen(false);
+          const step = cmd === 'canvas-switch-prev' ? -1 : 1;
+          const curIdx = Math.max(
+            0,
+            workspaces.findIndex((w) => w.id === curState.activeWorkspaceId)
+          );
+          const nextIdx = (((curIdx + step) % workspaces.length) + workspaces.length) % workspaces.length;
+          const targetWs = workspaces[nextIdx];
+          if (targetWs) {
+            setSelectedNodeId(null);
+            setSelectedNodeIds([]);
+            setZoomedNodeId(null);
+            setFocusedNodeIds([]);
+            setState((prev) => ({ ...prev, activeWorkspaceId: targetWs.id }));
+            return buildSnapshot({
+              workspaceId: targetWs.id,
+              inFocusMode: false,
+              inSplitView: false,
+              tabId: null,
+            });
+          }
+          return buildSnapshot();
+        }
+
+        if (cmd === 'canvas-toggle-switcher') {
+          clearCanvasDialTimer();
+          canvasDialStateRef.current.active = false;
+          setCanvasSwitcherOpen((v) => !v);
+          return buildSnapshot();
+        }
+
+        if (cmd === 'canvas-fit-view') {
+          clearCanvasDialTimer();
+          canvasDialStateRef.current.active = false;
+          setCanvasSwitcherOpen(false);
+          handleFitViewRef.current();
+          return buildSnapshot();
+        }
+
+        if (cmd === 'tab-step' || cmd === 'tab-next' || cmd === 'tab-prev') {
+          const ws = workspaces.find((w) => w.id === curState.activeWorkspaceId);
+          const webNodes = (ws?.nodes || []).filter((n) => n.kind !== 'image');
+          if (webNodes.length === 0) return buildSnapshot();
+          const curFocused = focusedNodeIdsRef.current;
+          const ds = tabDialStateRef.current;
+          const baseIdx =
+            carouselOpenRef.current && ds.active
+              ? ds.index
+              : Math.max(
+                  0,
+                  webNodes.findIndex(
+                    (n) => n.id === (selectedNodeIdRef.current || curFocused[0])
+                  )
+                );
+          const step = cmd === 'tab-prev' ? -1 : cmd === 'tab-next' ? 1 : delta || 1;
+          const nextIdx = (((baseIdx + step) % webNodes.length) + webNodes.length) % webNodes.length;
+          const target = webNodes[nextIdx];
+
+          if (!carouselOpenRef.current) {
+            setCanvasSwitcherOpen(false);
+            void openCarouselRef.current();
+          }
+          ds.active = true;
+          ds.index = nextIdx;
+          ds.seq += 1;
+          ds.nodeId = target.id;
+          setTabDialNav({ seq: ds.seq, index: nextIdx });
+          clearTabDialTimer();
+          ds.timer = window.setTimeout(() => {
+            ds.active = false;
+            ds.timer = null;
+            setCarouselOpen(false);
+          }, 2000);
+          return buildSnapshot({ tabId: target.id });
+        }
+
+        if (cmd === 'tab-confirm') {
+          const ds = tabDialStateRef.current;
+          clearTabDialTimer();
+          if (carouselOpenRef.current && ds.active && ds.nodeId) {
+            const targetId = ds.nodeId;
+            ds.active = false;
+            setCarouselOpen(false);
+            setSelectedNodeId(targetId);
+            setSelectedNodeIds([targetId]);
+            selectGeckoFrameTab(targetId);
+            enterFocusForNodeRef.current(targetId);
+            window.setTimeout(() => focusFrameWebview(targetId), 80);
+            return buildSnapshot({ tabId: targetId, inFocusMode: true });
+          }
+          ds.active = false;
+          const curFocused = focusedNodeIdsRef.current;
+          if (curFocused.length > 0) {
+            focusedNodeIdsRef.current = [];
+            setFocusedNodeIds([]);
+            return buildSnapshot({ inFocusMode: false, inSplitView: false });
+          }
+          const ws = workspaces.find((w) => w.id === curState.activeWorkspaceId);
+          const targetId =
+            selectedNodeIdRef.current ||
+            zoomedNodeIdRef.current ||
+            ws?.nodes.find((n) => n.kind !== 'image')?.id;
+          if (targetId) {
+            enterFocusForNodeRef.current(targetId);
+            return buildSnapshot({ tabId: targetId, inFocusMode: true });
+          }
+          return buildSnapshot();
+        }
+
+        if (cmd === 'tab-switch-prev' || cmd === 'tab-switch-next') {
+          const ws = workspaces.find((w) => w.id === curState.activeWorkspaceId);
+          const webNodes = (ws?.nodes || []).filter((n) => n.kind !== 'image');
+          if (webNodes.length === 0) return buildSnapshot();
+          clearTabDialTimer();
+          tabDialStateRef.current.active = false;
+          setCarouselOpen(false);
+          const curFocused = focusedNodeIdsRef.current;
+          const inFocus = curFocused.length > 0;
+          const inSplit = curFocused.length >= 2;
+          const pool = inSplit
+            ? curFocused
+                .map((fid) => webNodes.find((n) => n.id === fid))
+                .filter((n): n is CanvasFrameNode => Boolean(n))
+            : webNodes;
+          if (pool.length === 0) return buildSnapshot();
+          const curTabId = selectedNodeIdRef.current || curFocused[0] || pool[0].id;
+          const curIdx = Math.max(
+            0,
+            pool.findIndex((n) => n.id === curTabId)
+          );
+          const step = cmd === 'tab-switch-prev' ? -1 : 1;
+          const nextIdx = (((curIdx + step) % pool.length) + pool.length) % pool.length;
+          const target = pool[nextIdx];
+          setSelectedNodeId(target.id);
+          setSelectedNodeIds([target.id]);
+          selectGeckoFrameTab(target.id);
+          if (inSplit) {
+            window.setTimeout(() => focusFrameWebview(target.id), 40);
+            return buildSnapshot({ tabId: target.id, inFocusMode: true, inSplitView: true });
+          }
+          if (inFocus) {
+            focusedNodeIdsRef.current = [target.id];
+            setFocusedNodeIds([target.id]);
+            window.setTimeout(() => focusFrameWebview(target.id), 60);
+            return buildSnapshot({ tabId: target.id, inFocusMode: true, inSplitView: false });
+          }
+          const rect = viewportRef.current?.getBoundingClientRect();
+          if (rect) {
+            setZoomedNodeId(target.id);
+            animateCameraTo(computeZoomFitNodeCamera(target, rect.width, rect.height), 320);
+          }
+          return buildSnapshot({ tabId: target.id, inFocusMode: false, inSplitView: false });
+        }
+
+        if (cmd === 'tab-toggle-switcher') {
+          clearTabDialTimer();
+          tabDialStateRef.current.active = false;
+          if (carouselOpenRef.current) {
+            setCarouselOpen(false);
+          } else {
+            setCanvasSwitcherOpen(false);
+            void openCarouselRef.current();
+          }
+          return buildSnapshot();
+        }
+
+        if (cmd === 'tab-toggle-fullscreen') {
+          clearTabDialTimer();
+          tabDialStateRef.current.active = false;
+          setCarouselOpen(false);
+          const curFocused = focusedNodeIdsRef.current;
+          if (curFocused.length > 0) {
+            focusedNodeIdsRef.current = [];
+            setFocusedNodeIds([]);
+            return buildSnapshot({ inFocusMode: false, inSplitView: false });
+          }
+          const ws = workspaces.find((w) => w.id === curState.activeWorkspaceId);
+          const targetId =
+            selectedNodeIdRef.current ||
+            zoomedNodeIdRef.current ||
+            ws?.nodes.find((n) => n.kind !== 'image')?.id;
+          if (targetId) {
+            enterFocusForNodeRef.current(targetId);
+            return buildSnapshot({ tabId: targetId, inFocusMode: true });
+          }
+          return buildSnapshot();
+        }
+
+        if (cmd === 'music-volume') {
+          const stepPct = typeof delta === 'number' && Number.isFinite(delta) ? delta : 5;
+          musicWidgetRef.current?.adjustVolume(stepPct / 100);
+          // handleAdjustVolume already updates volumeRef/mutedRef synchronously
+          return buildSnapshot();
+        }
+
+        if (cmd === 'music-mute-toggle') {
+          musicWidgetRef.current?.toggleMute();
+          return buildSnapshot();
+        }
+
+        if (cmd === 'music-play-pause') {
+          musicWidgetRef.current?.togglePlay();
+          return buildSnapshot({ playingToggle: true });
+        }
+
+        if (cmd === 'music-next') {
+          musicWidgetRef.current?.nextTrack();
+          return buildSnapshot();
+        }
+
+        if (cmd === 'music-prev') {
+          musicWidgetRef.current?.prevTrack();
+          return buildSnapshot();
+        }
+
+        if (cmd === 'music-drawer-toggle') {
+          musicWidgetRef.current?.toggleDrawer();
+          return buildSnapshot();
+        }
+
+        if (cmd === 'music-pill-toggle') {
+          musicWidgetRef.current?.togglePill();
+          return buildSnapshot();
+        }
+
+        return buildSnapshot();
+      },
+    });
+  }, [animateCameraTo]);
 
   // MMB Pan & LMB Box Select on Canvas
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
@@ -3751,11 +4209,12 @@ export const App: React.FC = () => {
       }
 
       // Normal scroll inside any live frame scrolls the webpage only, never canvas zoom
-      // (Hold Shift while hovering a frame on the canvas to force canvas zoom; paused frames also allow wheel zoom)
+      // (Hold Shift or middle mouse button while scrolling to force canvas zoom; paused frames also allow wheel zoom)
+      const mmbHeld = (e.buttons & 4) !== 0;
       const overPausedFrame = Boolean(
         targetEl?.closest?.('.canvas-frame.paused-frame, .canvas-frame.canvas-composited')
       );
-      if (overSurface && !overPausedFrame && !e.shiftKey) {
+      if (overSurface && !overPausedFrame && !e.shiftKey && !mmbHeld) {
         return;
       }
 
@@ -3766,8 +4225,12 @@ export const App: React.FC = () => {
       const rect = el.getBoundingClientRect();
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
+      canvasZoomAtPointRef.current(px, py, e.deltaY, e.deltaMode);
+    };
+    const zoomCanvasAtPoint = (px: number, py: number, deltaY: number, deltaMode: number) => {
+      if (isInFocusModeRef.current) return;
       const rawDeltaY =
-        e.deltaMode === 1 ? e.deltaY * 14 : e.deltaMode === 2 ? e.deltaY * 180 : e.deltaY;
+        deltaMode === 1 ? deltaY * 14 : deltaMode === 2 ? deltaY * 180 : deltaY;
       const factor = Math.exp(-rawDeltaY * 0.0014);
 
       const anim = wheelZoomAnimRef.current;
@@ -3813,6 +4276,7 @@ export const App: React.FC = () => {
         anim.rafId = window.requestAnimationFrame(step);
       }
     };
+    canvasZoomAtPointRef.current = zoomCanvasAtPoint;
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       el.removeEventListener('wheel', onWheel);
@@ -5349,13 +5813,26 @@ export const App: React.FC = () => {
         nodes={carouselNodes}
         focusedNodeIds={focusedNodeIds}
         thumbnails={thumbnails}
+        externalNav={tabDialNav}
         onSelectNode={(id) => {
+          if (tabDialStateRef.current.timer !== null) {
+            window.clearTimeout(tabDialStateRef.current.timer);
+            tabDialStateRef.current.timer = null;
+          }
+          tabDialStateRef.current.active = false;
           setFocusedNodeIds([id]);
           setSelectedNodeId(id);
           setCarouselOpen(false);
         }}
         onSplitInsertNode={handleSplitInsert}
-        onClose={() => setCarouselOpen(false)}
+        onClose={() => {
+          if (tabDialStateRef.current.timer !== null) {
+            window.clearTimeout(tabDialStateRef.current.timer);
+            tabDialStateRef.current.timer = null;
+          }
+          tabDialStateRef.current.active = false;
+          setCarouselOpen(false);
+        }}
       />
 
       {/* Ctrl+Tab Canvas Switcher (Canvas View) */}
@@ -5363,7 +5840,13 @@ export const App: React.FC = () => {
         isOpen={canvasSwitcherOpen}
         workspaces={state.workspaces}
         activeWorkspaceId={activeWorkspace.id}
+        externalNav={canvasDialNav}
         onSelectWorkspace={(id) => {
+          if (canvasDialStateRef.current.timer !== null) {
+            window.clearTimeout(canvasDialStateRef.current.timer);
+            canvasDialStateRef.current.timer = null;
+          }
+          canvasDialStateRef.current.active = false;
           setSelectedNodeId(null);
           setSelectedNodeIds([]);
           setZoomedNodeId(null);
@@ -5371,7 +5854,14 @@ export const App: React.FC = () => {
           setState((prev) => ({ ...prev, activeWorkspaceId: id }));
           setCanvasSwitcherOpen(false);
         }}
-        onClose={() => setCanvasSwitcherOpen(false)}
+        onClose={() => {
+          if (canvasDialStateRef.current.timer !== null) {
+            window.clearTimeout(canvasDialStateRef.current.timer);
+            canvasDialStateRef.current.timer = null;
+          }
+          canvasDialStateRef.current.active = false;
+          setCanvasSwitcherOpen(false);
+        }}
       />
 
       {/* Command Palette */}

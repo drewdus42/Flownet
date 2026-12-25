@@ -1,0 +1,56 @@
+{
+  "id": "flownetCanvasLayout",
+  "items": [
+    {
+      "key": "title",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "Canvas",
+      "rect": [16, 8, 114, 22],
+      "font": { "size": 12, "weight": 600 },
+      "alignment": "left"
+    },
+    {
+      "key": "counter",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "- / -",
+      "rect": [132, 8, 52, 22],
+      "font": { "size": 12, "weight": 600 },
+      "alignment": "right"
+    },
+    {
+      "key": "icon",
+      "type": "pixmap",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "assets/flownet-logo.png",
+      "rect": [16, 36, 38, 38]
+    },
+    {
+      "key": "value",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "Flownet offline",
+      "rect": [62, 38, 122, 34],
+      "font": { "size": 16, "weight": 700 },
+      "alignment": "left"
+    },
+    {
+      "key": "indicator",
+      "type": "gbar",
+      "zOrder": 2,
+      "enabled": true,
+      "rect": [16, 82, 168, 8],
+      "value": 0,
+      "subtype": 4,
+      "bar_h": 6,
+      "border_w": 0,
+      "bar_bg_c": "0:#22d3ee,0.5:#6366f1,1:#a855f7",
+      "range": { "min": 0, "max": 100 }
+    }
+  ]
+}

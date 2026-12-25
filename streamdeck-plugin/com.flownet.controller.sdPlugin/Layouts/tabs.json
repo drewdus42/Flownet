@@ -1,0 +1,53 @@
+{
+  "id": "flownetTabsLayout",
+  "items": [
+    {
+      "key": "mode",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "TAB",
+      "rect": [16, 8, 110, 22],
+      "font": { "size": 12, "weight": 700 },
+      "alignment": "left"
+    },
+    {
+      "key": "counter",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "- / -",
+      "rect": [128, 8, 56, 22],
+      "font": { "size": 12, "weight": 600 },
+      "alignment": "right"
+    },
+    {
+      "key": "icon",
+      "type": "pixmap",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "assets/flownet-logo.png",
+      "rect": [16, 36, 38, 38]
+    },
+    {
+      "key": "title",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "Flownet offline",
+      "rect": [62, 34, 122, 26],
+      "font": { "size": 15, "weight": 700 },
+      "alignment": "left"
+    },
+    {
+      "key": "subtitle",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "",
+      "rect": [62, 60, 122, 22],
+      "font": { "size": 11, "weight": 500 },
+      "alignment": "left"
+    }
+  ]
+}

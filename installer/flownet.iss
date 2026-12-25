@@ -43,6 +43,7 @@ Source: "..\app.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\chrome.manifest"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\chrome\*"; DestDir: "{app}\chrome"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\runtime\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\streamdeck-plugin\*"; DestDir: "{app}\streamdeck-plugin"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\app.ico"; AppUserModelID: "Flownet.Browser"

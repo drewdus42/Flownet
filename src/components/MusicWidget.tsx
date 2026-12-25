@@ -131,6 +131,19 @@ function formatClock(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+export interface MusicWidgetState {
+  service: MusicServiceId | null;
+  playing: boolean;
+  hasTrack: boolean;
+  title: string;
+  artist: string;
+  artwork: string;
+  volume: number;
+  muted: boolean;
+  currentTime: number;
+  duration: number;
+}
+
 export interface MusicWidgetHandle {
   togglePlay: () => void;
   prevTrack: () => void;
@@ -139,6 +152,7 @@ export interface MusicWidgetHandle {
   toggleMute: () => void;
   toggleDrawer: () => void;
   togglePill: () => void;
+  getState: () => MusicWidgetState;
 }
 
 interface MusicWidgetProps {
@@ -583,13 +597,11 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
 
   const handleToggleMute = useCallback(() => {
     userChangedVolRef.current = true;
-    setMuted((prev) => {
-      const nextMuted = !prev;
-      mutedRef.current = nextMuted;
-      applyVolumeToBrowser(volumeRef.current, nextMuted, true);
-      onChangeVolume?.(volumeRef.current, nextMuted);
-      return nextMuted;
-    });
+    const nextMuted = !mutedRef.current;
+    mutedRef.current = nextMuted;
+    setMuted(nextMuted);
+    applyVolumeToBrowser(volumeRef.current, nextMuted, true);
+    onChangeVolume?.(volumeRef.current, nextMuted);
   }, [applyVolumeToBrowser, onChangeVolume]);
 
   const handleAdjustVolume = useCallback(
@@ -638,8 +650,20 @@ export const MusicWidget = React.forwardRef<MusicWidgetHandle, MusicWidgetProps>
       togglePill: () => {
         setMinimized((m) => !m);
       },
+      getState: () => ({
+        service: serviceRef.current,
+        playing: Boolean(playback?.isPlaying),
+        hasTrack: Boolean(playback?.hasTrack || playback?.title),
+        title: playback?.title || '',
+        artist: playback?.artist || '',
+        artwork: playback?.artwork || '',
+        volume: Math.round(volumeRef.current * 100),
+        muted: Boolean(mutedRef.current),
+        currentTime: Number(playback?.currentTime || 0),
+        duration: Number(playback?.duration || 0),
+      }),
     }),
-    [handlePlayPause, handlePrev, handleNext, handleAdjustVolume, handleToggleMute, handleToggleDrawer]
+    [handlePlayPause, handlePrev, handleNext, handleAdjustVolume, handleToggleMute, handleToggleDrawer, playback]
   );
 
   const handleVolumePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {

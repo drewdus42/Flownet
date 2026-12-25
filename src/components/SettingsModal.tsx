@@ -35,6 +35,11 @@ import {
   RELEASES_PAGE_URL,
   UpdateCheckResult,
 } from '../utils/updater';
+import {
+  getStreamDeckPluginStatus,
+  installStreamDeckPlugin,
+  StreamDeckPluginStatus,
+} from '../utils/nativeBridge';
 import { SEARCH_ENGINES } from '../utils/url';
 import { ChangelogView } from './UpdateModal';
 
@@ -111,6 +116,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>('theme');
   const [recordingAction, setRecordingAction] = useState<RemappableAction | null>(null);
+  const [sdStatus, setSdStatus] = useState<StreamDeckPluginStatus | null>(null);
+  const [sdInstalling, setSdInstalling] = useState(false);
+  const [sdMessage, setSdMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'hotkeys') return;
+    let cancelled = false;
+    void getStreamDeckPluginStatus().then((st) => {
+      if (!cancelled) setSdStatus(st);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, activeTab]);
   const [widthDraft, setWidthDraft] = useState<string>(String(defaultFrameWidth));
   const [heightDraft, setHeightDraft] = useState<string>(String(defaultFrameHeight));
 
@@ -644,6 +663,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {activeTab === 'hotkeys' && (
             <div className="settings-section">
+              <div className="sd-install-card">
+                <div className="sd-install-info">
+                  <div className="sd-install-title-row">
+                    <span className="sd-install-title">Elgato Stream Deck Plugin</span>
+                    {sdStatus?.supported && (
+                      <span
+                        className={`sd-status-pill ${sdStatus.installed ? 'installed' : ''}`}
+                      >
+                        {sdStatus.installed ? 'Installed' : 'Not installed'}
+                      </span>
+                    )}
+                  </div>
+                  <span className="setting-help">
+                    4 dials (Canvas, Tabs, Volume, Transport) &amp; 17 icon buttons over localhost.
+                  </span>
+                  {sdMessage && (
+                    <span className={`sd-install-msg ${sdMessage.ok ? 'ok' : 'err'}`}>
+                      {sdMessage.text}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="btn-primary-sm"
+                  disabled={sdInstalling || sdStatus?.supported === false}
+                  onClick={() => {
+                    setSdInstalling(true);
+                    setSdMessage(null);
+                    void installStreamDeckPlugin().then((res) => {
+                      setSdInstalling(false);
+                      setSdMessage({ ok: res.ok, text: res.message });
+                      void getStreamDeckPluginStatus().then(setSdStatus);
+                    });
+                  }}
+                >
+                  <Download size={13} />
+                  <span>
+                    {sdInstalling
+                      ? 'Installing…'
+                      : sdStatus?.installed
+                      ? 'Reinstall / Update Plugin'
+                      : 'Install Stream Deck Plugin'}
+                  </span>
+                </button>
+              </div>
               <div className="hotkeys-hdr">
                 <span className="setting-help">
                   Click any binding and press a new key combo or mouse button (e.g. MB4 / MB5). Press Esc to cancel.

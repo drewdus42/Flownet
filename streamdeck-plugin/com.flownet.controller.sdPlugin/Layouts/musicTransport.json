@@ -1,0 +1,66 @@
+{
+  "id": "flownetMusicTransportLayout",
+  "items": [
+    {
+      "key": "status",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "MUSIC",
+      "rect": [16, 6, 100, 18],
+      "font": { "size": 11, "weight": 700 },
+      "alignment": "left"
+    },
+    {
+      "key": "time",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "",
+      "rect": [118, 6, 66, 18],
+      "font": { "size": 10, "weight": 600 },
+      "alignment": "right"
+    },
+    {
+      "key": "icon",
+      "type": "pixmap",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "assets/flownet-logo.png",
+      "rect": [16, 28, 40, 40]
+    },
+    {
+      "key": "title",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "Flownet offline",
+      "rect": [64, 28, 120, 22],
+      "font": { "size": 14, "weight": 700 },
+      "alignment": "left"
+    },
+    {
+      "key": "artist",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "",
+      "rect": [64, 52, 120, 18],
+      "font": { "size": 11, "weight": 500 },
+      "alignment": "left"
+    },
+    {
+      "key": "timeline",
+      "type": "gbar",
+      "zOrder": 2,
+      "enabled": true,
+      "rect": [16, 76, 168, 12],
+      "value": 0,
+      "subtype": 4,
+      "bar_h": 8,
+      "border_w": 0,
+      "bar_bg_c": "0:#22d3ee,0.5:#818cf8,1:#c084fc",
+      "range": { "min": 0, "max": 100 }
+    }
+  ]
+}

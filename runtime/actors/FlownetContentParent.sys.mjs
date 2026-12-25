@@ -81,6 +81,24 @@ export class FlownetContentParent extends JSWindowActorParent {
             metaKey: Boolean(message.data?.metaKey),
           };
           break;
+        case "Flownet:CanvasZoom":
+          if (message.data?.firstScroll) {
+            try {
+              const topActor = this.browsingContext?.top?.currentWindowGlobal?.getActor?.("FlownetContent");
+              if (topActor && topActor !== this) {
+                topActor.sendAsyncMessage?.("Flownet:CancelMmb", {});
+              }
+            } catch (_) {}
+          }
+          eventName = "frame-canvas-zoom";
+          payload = {
+            id,
+            deltaY: Number(message.data?.deltaY) || 0,
+            deltaMode: Number(message.data?.deltaMode) || 0,
+            screenX: Number(message.data?.screenX) || 0,
+            screenY: Number(message.data?.screenY) || 0,
+          };
+          break;
         case "Flownet:ImageDragStart":
           eventName = "image-drag-start";
           payload = {

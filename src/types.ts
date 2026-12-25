@@ -189,6 +189,7 @@ export interface FlownetState {
   hotkeysMigratedV5?: boolean;
   hotkeysMigratedV6?: boolean;
   hotkeysMigratedV7?: boolean;
+  hotkeysMigratedV8?: boolean;
   pinnedExtensionIds?: string[];
   defaultFrameWidth?: number;
   defaultFrameHeight?: number;

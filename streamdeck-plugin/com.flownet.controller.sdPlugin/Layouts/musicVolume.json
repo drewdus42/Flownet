@@ -1,0 +1,46 @@
+{
+  "id": "flownetMusicVolumeLayout",
+  "items": [
+    {
+      "key": "icon",
+      "type": "pixmap",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "assets/flownet-logo.png",
+      "rect": [16, 16, 46, 46]
+    },
+    {
+      "key": "title",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "Volume",
+      "rect": [70, 12, 114, 20],
+      "font": { "size": 12, "weight": 600 },
+      "alignment": "right"
+    },
+    {
+      "key": "value",
+      "type": "text",
+      "zOrder": 1,
+      "enabled": true,
+      "value": "--%",
+      "rect": [70, 32, 114, 34],
+      "font": { "size": 24, "weight": 700 },
+      "alignment": "right"
+    },
+    {
+      "key": "indicator",
+      "type": "gbar",
+      "zOrder": 2,
+      "enabled": true,
+      "rect": [16, 76, 168, 12],
+      "value": 0,
+      "subtype": 4,
+      "bar_h": 8,
+      "border_w": 0,
+      "bar_bg_c": "0:#22d3ee,0.55:#34d399,1:#a855f7",
+      "range": { "min": 0, "max": 100 }
+    }
+  ]
+}

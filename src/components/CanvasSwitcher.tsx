@@ -7,6 +7,7 @@ interface CanvasSwitcherProps {
   isOpen: boolean;
   workspaces: Workspace[];
   activeWorkspaceId: string;
+  externalNav?: { seq: number; index: number } | null;
   onSelectWorkspace: (workspaceId: string) => void;
   onClose: () => void;
 }
@@ -15,6 +16,7 @@ export const CanvasSwitcher: React.FC<CanvasSwitcherProps> = ({
   isOpen,
   workspaces,
   activeWorkspaceId,
+  externalNav = null,
   onSelectWorkspace,
   onClose,
 }) => {
@@ -38,6 +40,13 @@ export const CanvasSwitcher: React.FC<CanvasSwitcherProps> = ({
     }
     wasOpenRef.current = isOpen;
   }, [isOpen, currentIdx]);
+
+  // External dial navigation (e.g. Stream Deck+ Canvas Switcher dial)
+  useEffect(() => {
+    if (!isOpen || !externalNav || workspaces.length === 0) return;
+    const clamped = ((externalNav.index % workspaces.length) + workspaces.length) % workspaces.length;
+    setSelectedIndex(clamped);
+  }, [isOpen, externalNav, workspaces.length]);
 
   useEffect(() => {
     if (!isOpen || workspaces.length === 0) return;

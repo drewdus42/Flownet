@@ -5,7 +5,7 @@ export const DEFAULT_HOTKEYS: HotkeyMap = {
   'undo': 'Ctrl+Z',
   'redo': 'Ctrl+Y',
   'toggle-frame-zoom': 'Alt+Z',
-  'toggle-focus': 'Shift+F',
+  'toggle-focus': 'Alt+F',
   'focus-url': 'Ctrl+L',
   'bookmarks-vault': 'Ctrl+B',
   'fit-view': 'Ctrl+1',

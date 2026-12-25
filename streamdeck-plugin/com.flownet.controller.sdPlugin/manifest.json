@@ -1,0 +1,235 @@
+{
+  "SDKVersion": 2,
+  "Author": "Flownet",
+  "Name": "Flownet Browser",
+  "Description": "Control Flownet Spatial Canvas Browser from Stream Deck dials and buttons: switch canvases, cycle tabs in fullscreen/split mode, and control music volume & transport.",
+  "Version": "1.1.0",
+  "CodePath": "app.html",
+  "Icon": "assets/plugin",
+  "URL": "https://github.com/drewdus42/Flownet",
+  "Software": {
+    "MinimumVersion": "6.0"
+  },
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    },
+    {
+      "Platform": "mac",
+      "MinimumVersion": "10.15"
+    }
+  ],
+  "Category": "Flownet",
+  "CategoryIcon": "assets/plugin",
+  "Actions": [
+    {
+      "UUID": "com.flownet.controller.canvas",
+      "Name": "Switch Canvas (Dial)",
+      "Icon": "assets/canvas",
+      "Tooltip": "Rotate to cycle canvases in the Canvas Switcher. Press to confirm/switch (2s auto-close).",
+      "Controllers": ["Encoder"],
+      "Encoder": {
+        "layout": "Layouts/canvas.json",
+        "Icon": "assets/canvas",
+        "StackColor": "#818cf8",
+        "TriggerDescription": {
+          "Rotate": "Cycle Canvases",
+          "Push": "Switch / Toggle Switcher",
+          "Touch": "Switch / Toggle Switcher"
+        }
+      },
+      "States": [{ "Image": "assets/canvas" }]
+    },
+    {
+      "UUID": "com.flownet.controller.tabs",
+      "Name": "Switch Tabs (Dial)",
+      "Icon": "assets/tabs",
+      "Tooltip": "Rotate to cycle frames in the Tab Switcher. Press to open (2s auto-close).",
+      "Controllers": ["Encoder"],
+      "Encoder": {
+        "layout": "Layouts/tabs.json",
+        "Icon": "assets/tabs",
+        "StackColor": "#38bdf8",
+        "TriggerDescription": {
+          "Rotate": "Cycle Tabs",
+          "Push": "Open / Toggle Fullscreen",
+          "Touch": "Open / Toggle Fullscreen"
+        }
+      },
+      "States": [{ "Image": "assets/tabs" }]
+    },
+    {
+      "UUID": "com.flownet.controller.music-volume",
+      "Name": "Music Volume (Dial)",
+      "Icon": "assets/volume",
+      "Tooltip": "Rotate to adjust Flownet Music Widget volume. Press to mute/unmute.",
+      "Controllers": ["Encoder"],
+      "Encoder": {
+        "layout": "Layouts/musicVolume.json",
+        "Icon": "assets/volume",
+        "StackColor": "#34d399",
+        "TriggerDescription": {
+          "Rotate": "Volume Down / Up (5% per tick)",
+          "Push": "Mute / Unmute",
+          "Touch": "Mute / Unmute"
+        }
+      },
+      "States": [{ "Image": "assets/volume" }]
+    },
+    {
+      "UUID": "com.flownet.controller.music-transport",
+      "Name": "Music Transport (Dial)",
+      "Icon": "assets/transport",
+      "Tooltip": "Rotate for Previous / Next track. Press to Play / Pause. Tap touch strip to toggle music drawer.",
+      "Controllers": ["Encoder"],
+      "Encoder": {
+        "layout": "Layouts/musicTransport.json",
+        "Icon": "assets/transport",
+        "StackColor": "#c084fc",
+        "TriggerDescription": {
+          "Rotate": "Previous / Next Track",
+          "Push": "Play / Pause",
+          "Touch": "Open Music Player"
+        }
+      },
+      "States": [{ "Image": "assets/transport" }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-canvas-prev",
+      "Name": "Previous Canvas",
+      "Icon": "assets/prev",
+      "Tooltip": "Switch to the previous Flownet canvas",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/prev", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-canvas-next",
+      "Name": "Next Canvas",
+      "Icon": "assets/next",
+      "Tooltip": "Switch to the next Flownet canvas",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/next", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-canvas-switcher",
+      "Name": "Canvas Switcher",
+      "Icon": "assets/canvas",
+      "Tooltip": "Toggle the Flownet Canvas Switcher overlay",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/canvas", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-fit-view",
+      "Name": "Fit Canvas View",
+      "Icon": "assets/fit",
+      "Tooltip": "Zoom out to fit all frames on the active canvas",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/fit", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-tab-prev",
+      "Name": "Previous Tab",
+      "Icon": "assets/prev",
+      "Tooltip": "Switch to the previous tab (in Split View, Fullscreen, or Canvas)",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/prev", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-tab-next",
+      "Name": "Next Tab",
+      "Icon": "assets/next",
+      "Tooltip": "Switch to the next tab (in Split View, Fullscreen, or Canvas)",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/next", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-tab-switcher",
+      "Name": "Tab Switcher",
+      "Icon": "assets/switcher",
+      "Tooltip": "Toggle the in-app Frame Switcher (Carousel / Grid)",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/switcher", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-fullscreen",
+      "Name": "Toggle Fullscreen",
+      "Icon": "assets/fullscreen",
+      "Tooltip": "Toggle Fullscreen Focus Mode (Alt+F)",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/fullscreen", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-music-play-pause",
+      "Name": "Music Play / Pause",
+      "Icon": "assets/play",
+      "Tooltip": "Toggle play/pause in the Flownet Music Widget",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/play", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-music-prev",
+      "Name": "Previous Track",
+      "Icon": "assets/prev",
+      "Tooltip": "Skip to previous track in the Flownet Music Widget",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/prev", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-music-next",
+      "Name": "Next Track",
+      "Icon": "assets/next",
+      "Tooltip": "Skip to next track in the Flownet Music Widget",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/next", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-music-vol-up",
+      "Name": "Volume Up",
+      "Icon": "assets/vol-up",
+      "Tooltip": "Increase Flownet Music Widget volume by 5%",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/vol-up", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-music-vol-down",
+      "Name": "Volume Down",
+      "Icon": "assets/vol-down",
+      "Tooltip": "Decrease Flownet Music Widget volume by 5%",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/vol-down", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-music-mute",
+      "Name": "Music Mute",
+      "Icon": "assets/volume",
+      "Tooltip": "Mute or unmute the Flownet Music Widget",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/volume", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-music-drawer",
+      "Name": "Music Player Drawer",
+      "Icon": "assets/transport",
+      "Tooltip": "Open or close the Flownet Music Widget service drawer",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/transport", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-music-pill",
+      "Name": "Music Pill Toggle",
+      "Icon": "assets/pill",
+      "Tooltip": "Toggle the Flownet Music Widget between full widget and mini pill",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/pill", "ShowTitle": false }]
+    },
+    {
+      "UUID": "com.flownet.controller.btn-music-artwork",
+      "Name": "Album Art (Open Player)",
+      "Icon": "assets/transport",
+      "Tooltip": "Shows the current song's album art. Press to open/close the larger Music Player platform window.",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "assets/transport", "ShowTitle": false }]
+    }
+  ]
+}

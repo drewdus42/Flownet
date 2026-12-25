@@ -17,6 +17,7 @@ interface FocusCarouselProps {
   nodes: CanvasFrameNode[];
   focusedNodeIds: string[];
   thumbnails: Record<string, string>;
+  externalNav?: { seq: number; index: number } | null;
   onSelectNode: (nodeId: string) => void;
   onSplitInsertNode: (nodeId: string, insertIndex: number) => void;
   onClose: () => void;
@@ -73,6 +74,7 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
   nodes,
   focusedNodeIds,
   thumbnails,
+  externalNav = null,
   onSelectNode,
   onSplitInsertNode,
   onClose,
@@ -154,6 +156,28 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
     }
     wasOpenRef.current = isOpen;
   }, [isOpen, currentIdx, layout, defaultViewMode]);
+
+  // External dial navigation (e.g. Stream Deck+ Tab Switcher dial)
+  useEffect(() => {
+    if (!isOpen || !externalNav || nodes.length === 0) return;
+    const clamped = ((externalNav.index % nodes.length) + nodes.length) % nodes.length;
+    setActiveIndex(clamped);
+    if (viewMode === 'carousel') {
+      setIsSmoothSnap(false);
+      velocityRef.current = 0;
+      targetCenterRef.current = layoutRef.current.items[clamped]?.centerX ?? 0;
+      setHoveredCard({ nodeId: nodes[clamped].id, previewSide: 'right' });
+    } else {
+      const el = gridCardRefs.current[clamped];
+      el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      const rect = el?.getBoundingClientRect();
+      const centerX = rect ? rect.left + rect.width / 2 : window.innerWidth * 0.25;
+      setHoveredCard({
+        nodeId: nodes[clamped].id,
+        previewSide: centerX < window.innerWidth * 0.5 ? 'right' : 'left',
+      });
+    }
+  }, [isOpen, externalNav, nodes, viewMode]);
 
   // Keyboard arrow navigation + Enter to open in both Carousel and Grid switcher modes
   useEffect(() => {
@@ -553,55 +577,6 @@ export const FocusCarousel: React.FC<FocusCarouselProps> = ({
               </div>
             );
           })}
-        </div>
-      )}
-
-      {viewMode === 'grid' && hoveredNode && hoveredCard && (
-        <div
-          className={`grid-hover-preview-popover side-${hoveredCard.previewSide}`}
-          aria-hidden="true"
-        >
-          <div className="grid-hover-preview-surface">
-            {thumbnails[hoveredNode.id] ? (
-              <img
-                src={thumbnails[hoveredNode.id]}
-                alt=""
-                className="grid-hover-preview-img"
-                draggable={false}
-              />
-            ) : (
-              <div className="carousel-card-fallback">
-                <div className="carousel-card-icon">
-                  {hoveredNode.favicon || getFallbackFavicon(hoveredNode.url) ? (
-                    <img
-                      src={hoveredNode.favicon || getFallbackFavicon(hoveredNode.url) || ''}
-                      alt=""
-                    />
-                  ) : (
-                    <Globe size={38} />
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-          <div className="grid-hover-preview-caption">
-            <div className="carousel-caption-fav">
-              {hoveredNode.favicon || getFallbackFavicon(hoveredNode.url) ? (
-                <img
-                  src={hoveredNode.favicon || getFallbackFavicon(hoveredNode.url) || ''}
-                  alt=""
-                />
-              ) : (
-                <Globe size={15} />
-              )}
-            </div>
-            <div className="carousel-caption-text">
-              <div className="carousel-card-title">
-                {hoveredNode.title || getDisplayHost(hoveredNode.url)}
-              </div>
-              <div className="carousel-card-host">{getDisplayHost(hoveredNode.url)}</div>
-            </div>
-          </div>
         </div>
       )}
 

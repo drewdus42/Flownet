@@ -1563,6 +1563,162 @@ function appendTranslateSubmenu(
   menu.appendChild(subWrap);
 }
 
+function guessImageExtFromMime(mime: string): string {
+  const m = mime.toLowerCase();
+  if (m.includes('png')) return 'png';
+  if (m.includes('jpeg') || m.includes('jpg')) return 'jpg';
+  if (m.includes('webp')) return 'webp';
+  if (m.includes('gif')) return 'gif';
+  if (m.includes('svg')) return 'svg';
+  if (m.includes('avif')) return 'avif';
+  if (m.includes('bmp')) return 'bmp';
+  return 'png';
+}
+
+function inferImageFilename(imageUrl: string, mime: string): string {
+  try {
+    if (/^https?:/i.test(imageUrl)) {
+      const u = new URL(imageUrl);
+      const rawName = decodeURIComponent(u.pathname.split('/').pop() || '').trim();
+      const cleaned = rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+      if (cleaned && /\.(png|jpe?g|webp|gif|svg|avif|bmp|ico)$/i.test(cleaned)) {
+        return cleaned;
+      }
+      const ext = guessImageExtFromMime(mime);
+      if (cleaned && cleaned !== '_') {
+        return `${cleaned}.${ext}`;
+      }
+    }
+  } catch (_) {}
+  return `image.${guessImageExtFromMime(mime)}`;
+}
+
+async function fetchImageBlob(imageUrl: string): Promise<Blob | null> {
+  try {
+    const res = await fetch(imageUrl);
+    if (!res.ok && !imageUrl.startsWith('data:')) return null;
+    return await res.blob();
+  } catch {
+    return null;
+  }
+}
+
+async function copyImageToClipboard(imageUrl: string): Promise<void> {
+  const blob = await fetchImageBlob(imageUrl);
+  if (!blob) return;
+
+  // Convert any web image format (webp/jpeg/avif/gif/svg) to PNG for universal OS pasting
+  let pngBlob: Blob | null = blob.type === 'image/png' ? blob : null;
+  if (!pngBlob) {
+    try {
+      const bmp = await createImageBitmap(blob);
+      const canvas = document.createElementNS(HTML_NS, 'canvas') as HTMLCanvasElement;
+      canvas.width = Math.max(1, bmp.width);
+      canvas.height = Math.max(1, bmp.height);
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(bmp, 0, 0);
+        pngBlob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/png')
+        );
+      }
+      bmp.close?.();
+    } catch (_) {}
+  }
+
+  const finalBlob = pngBlob || blob;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+      await navigator.clipboard.write([
+        new ClipboardItem({ [finalBlob.type || 'image/png']: finalBlob }),
+      ]);
+      return;
+    }
+  } catch (_) {}
+
+  // Gecko native clipboard fallback via imgITools + nsITransferable
+  try {
+    const w = window as unknown as {
+      Cc?: Record<string, { createInstance: (iid: unknown) => Record<string, unknown>; getService: (iid: unknown) => Record<string, unknown> }>;
+      Ci?: {
+        imgITools: unknown;
+        nsITransferable: unknown;
+        nsIClipboard: { kGlobalClipboard: number };
+      };
+      Services?: {
+        clipboard?: {
+          setData?: (trans: unknown, owner: unknown, which: number) => void;
+        };
+      };
+    };
+    if (!w.Cc || !w.Ci?.imgITools || !w.Ci?.nsITransferable || !w.Services?.clipboard?.setData) {
+      return;
+    }
+    const bytes = new Uint8Array(await finalBlob.arrayBuffer());
+    const imgTools = w.Cc['@mozilla.org/image/tools;1'].getService(w.Ci.imgITools) as {
+      decodeImageFromArrayBuffer?: (buf: ArrayBuffer, mime: string) => unknown;
+    };
+    const imgContainer = imgTools.decodeImageFromArrayBuffer?.(bytes.buffer, finalBlob.type || 'image/png');
+    if (!imgContainer) return;
+    const trans = w.Cc['@mozilla.org/widget/transferable;1'].createInstance(w.Ci.nsITransferable) as {
+      init: (ctx: unknown) => void;
+      addDataFlavor: (flavor: string) => void;
+      setTransferData: (flavor: string, data: unknown) => void;
+    };
+    trans.init(null);
+    const flavor = 'application/x-moz-nativeimage';
+    trans.addDataFlavor(flavor);
+    trans.setTransferData(flavor, imgContainer);
+    w.Services.clipboard.setData(trans, null, w.Ci.nsIClipboard.kGlobalClipboard);
+  } catch (_) {}
+}
+
+async function saveImageAs(imageUrl: string): Promise<void> {
+  const blob = await fetchImageBlob(imageUrl);
+  if (!blob) return;
+  const filename = inferImageFilename(imageUrl, blob.type || '');
+  try {
+    const w = window as unknown as {
+      Cc?: Record<string, { createInstance: (iid: unknown) => Record<string, unknown> }>;
+      Ci?: {
+        nsIFilePicker: {
+          modeSave: number;
+          filterImages: number;
+          filterAll: number;
+          returnOK: number;
+          returnReplace: number;
+        };
+      };
+      IOUtils?: { write: (path: string, data: Uint8Array) => Promise<void> };
+    };
+    if (!w.Cc || !w.Ci?.nsIFilePicker || !w.IOUtils?.write) return;
+    const fp = w.Cc['@mozilla.org/filepicker;1'].createInstance(w.Ci.nsIFilePicker) as {
+      init: (bc: unknown, title: string, mode: number) => void;
+      defaultString: string;
+      appendFilters: (mask: number) => void;
+      open: (cb: (res: number) => void) => void;
+      file?: { path?: string };
+    };
+    fp.init(
+      (window as unknown as { browsingContext?: unknown }).browsingContext ?? window,
+      'Save Image As',
+      w.Ci.nsIFilePicker.modeSave
+    );
+    fp.defaultString = filename;
+    fp.appendFilters(w.Ci.nsIFilePicker.filterImages | w.Ci.nsIFilePicker.filterAll);
+    const result = await new Promise<number>((resolve) => {
+      fp.open((res) => resolve(res));
+    });
+    if (
+      (result === w.Ci.nsIFilePicker.returnOK || result === w.Ci.nsIFilePicker.returnReplace) &&
+      fp.file?.path
+    ) {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      await w.IOUtils.write(fp.file.path, bytes);
+    }
+  } catch (_) {}
+}
+
 function showFlownetContextMenu(
   id: string,
   browser: GeckoBrowserElement,
@@ -1859,6 +2015,12 @@ function showFlownetContextMenu(
     const img = data.imageUrl;
     addItem('Open Image in New Frame', () => {
       emitBridgeEvent('spawn-child-frame', { parentId: id, url: img });
+    });
+    addItem('Save Image As…', () => {
+      void saveImageAs(img);
+    });
+    addItem('Copy Image', () => {
+      void copyImageToClipboard(img);
     });
     addItem('Copy Image Address', () => {
       navigator.clipboard?.writeText(img).catch(() => {});
@@ -4973,6 +5135,13 @@ export function listenFrameEvents(handlers: {
   onFrameFocused: (payload: { id: string }) => void;
   onContextMenu: (payload: FrameContextMenuPayload) => void;
   onWebZoom: (payload: { delta: number }) => void;
+  onCanvasZoom?: (payload: {
+    id: string;
+    deltaY: number;
+    deltaMode: number;
+    screenX: number;
+    screenY: number;
+  }) => void;
   onExtensionInstallStatus?: (payload: ExtensionInstallStatusPayload) => void;
   onWindowState?: (payload: { maximized: boolean }) => void;
   onExtPopupClosed?: () => void;
@@ -5060,6 +5229,19 @@ export function listenFrameEvents(handlers: {
     ['frame-focused', (p) => handlers.onFrameFocused(p as { id: string })],
     ['frame-context-menu', (p) => handlers.onContextMenu(p as FrameContextMenuPayload)],
     ['frame-web-zoom', (p) => handlers.onWebZoom(p as { delta: number })],
+    [
+      'frame-canvas-zoom',
+      (p) =>
+        handlers.onCanvasZoom?.(
+          p as {
+            id: string;
+            deltaY: number;
+            deltaMode: number;
+            screenX: number;
+            screenY: number;
+          }
+        ),
+    ],
     [
       'extension-install-status',
       (p) => handlers.onExtensionInstallStatus?.(p as ExtensionInstallStatusPayload),
@@ -5388,6 +5570,158 @@ export function toggleFirefoxBrowserConsole(): void {
     }
   } catch (err) {
     console.warn('[Flownet] Failed to toggle Browser Console:', err);
+  }
+}
+
+export interface StreamDeckPluginStatus {
+  supported: boolean;
+  bundleFound: boolean;
+  streamDeckFound: boolean;
+  installed: boolean;
+  targetPath?: string;
+}
+
+const STREAM_DECK_PLUGIN_ID = 'com.flownet.controller.sdPlugin';
+
+function resolveStreamDeckPaths(): {
+  supported: boolean;
+  srcDir: string | null;
+  pluginsRoot: string | null;
+  dstDir: string | null;
+} {
+  try {
+    const w = window as unknown as {
+      Services?: {
+        appinfo?: { OS?: string };
+        dirsvc?: {
+          get: (key: string, iid: unknown) => {
+            path: string;
+            parent?: { clone: () => { append: (s: string) => void; path: string } };
+            clone: () => { append: (s: string) => void; path: string };
+          };
+        };
+      };
+      Ci?: { nsIFile?: unknown };
+    };
+    const dirsvc = w.Services?.dirsvc;
+    const nsIFile = w.Ci?.nsIFile;
+    const os = w.Services?.appinfo?.OS || '';
+    if (!dirsvc || !nsIFile) {
+      return { supported: false, srcDir: null, pluginsRoot: null, dstDir: null };
+    }
+
+    const greDir = dirsvc.get('GreD', nsIFile);
+    const rootDir = greDir.parent?.clone();
+    if (!rootDir) {
+      return { supported: false, srcDir: null, pluginsRoot: null, dstDir: null };
+    }
+    rootDir.append('streamdeck-plugin');
+    rootDir.append(STREAM_DECK_PLUGIN_ID);
+    const srcDir = rootDir.path;
+
+    let pluginsRoot: { append: (s: string) => void; path: string } | null = null;
+    if (os === 'WINNT') {
+      const appData = dirsvc.get('AppData', nsIFile).clone();
+      appData.append('Elgato');
+      appData.append('StreamDeck');
+      appData.append('Plugins');
+      pluginsRoot = appData;
+    } else if (os === 'Darwin') {
+      const ulib = dirsvc.get('ULibDir', nsIFile).clone();
+      ulib.append('Application Support');
+      ulib.append('com.elgato.StreamDeck');
+      ulib.append('Plugins');
+      pluginsRoot = ulib;
+    } else {
+      return { supported: false, srcDir, pluginsRoot: null, dstDir: null };
+    }
+
+    const dst = (pluginsRoot as unknown as { clone: () => { append: (s: string) => void; path: string } }).clone();
+    dst.append(STREAM_DECK_PLUGIN_ID);
+    return {
+      supported: true,
+      srcDir,
+      pluginsRoot: pluginsRoot.path,
+      dstDir: dst.path,
+    };
+  } catch {
+    return { supported: false, srcDir: null, pluginsRoot: null, dstDir: null };
+  }
+}
+
+export async function getStreamDeckPluginStatus(): Promise<StreamDeckPluginStatus> {
+  const paths = resolveStreamDeckPaths();
+  if (!paths.supported || !paths.srcDir || !paths.pluginsRoot || !paths.dstDir) {
+    return { supported: false, bundleFound: false, streamDeckFound: false, installed: false };
+  }
+  const io = (window as unknown as {
+    IOUtils?: { exists: (p: string) => Promise<boolean> };
+  }).IOUtils;
+  if (!io?.exists) {
+    return { supported: false, bundleFound: false, streamDeckFound: false, installed: false };
+  }
+  try {
+    const [bundleFound, streamDeckFound, installed] = await Promise.all([
+      io.exists(paths.srcDir),
+      io.exists(paths.pluginsRoot),
+      io.exists(paths.dstDir),
+    ]);
+    return {
+      supported: true,
+      bundleFound,
+      streamDeckFound,
+      installed,
+      targetPath: paths.dstDir,
+    };
+  } catch {
+    return { supported: true, bundleFound: false, streamDeckFound: false, installed: false };
+  }
+}
+
+export async function installStreamDeckPlugin(): Promise<{
+  ok: boolean;
+  message: string;
+  targetPath?: string;
+}> {
+  const paths = resolveStreamDeckPaths();
+  if (!paths.supported || !paths.srcDir || !paths.pluginsRoot || !paths.dstDir) {
+    return {
+      ok: false,
+      message: 'Elgato Stream Deck plugin install is supported on Windows and macOS.',
+    };
+  }
+  const io = (window as unknown as {
+    IOUtils?: {
+      exists: (p: string) => Promise<boolean>;
+      makeDirectory: (p: string, opts?: { ignoreExisting?: boolean; createAncestors?: boolean }) => Promise<void>;
+      remove: (p: string, opts?: { recursive?: boolean; ignoreAbsent?: boolean }) => Promise<void>;
+      copy: (src: string, dst: string, opts?: { recursive?: boolean }) => Promise<void>;
+    };
+  }).IOUtils;
+  if (!io?.exists || !io?.copy) {
+    return { ok: false, message: 'File APIs are unavailable in this runtime.' };
+  }
+  try {
+    const hasBundle = await io.exists(paths.srcDir);
+    if (!hasBundle) {
+      return {
+        ok: false,
+        message: 'Bundled Stream Deck plugin folder was not found in the Flownet directory.',
+      };
+    }
+    await io.makeDirectory(paths.pluginsRoot, {
+      ignoreExisting: true,
+      createAncestors: true,
+    });
+    await io.remove(paths.dstDir, { recursive: true, ignoreAbsent: true });
+    await io.copy(paths.srcDir, paths.dstDir, { recursive: true });
+    return {
+      ok: true,
+      message: 'Installed! Restart Elgato Stream Deck (from the system tray) to load Flownet.',
+      targetPath: paths.dstDir,
+    };
+  } catch (err) {
+    return { ok: false, message: `Install failed: ${String(err)}` };
   }
 }
 
